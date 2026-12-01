@@ -2,11 +2,11 @@
 <!-- SETCA v43.1: fix acceso instructor sala normal -->
 <!-- ESTE SIMULADOR SE ENCUENTRA EN FASE DE PRUEBA - PUEDEN OCURRIR ERRORES DURANTE EL FUNCIONAMIENTO 2.5.2 040326 -->
 <!-- Versión visible: 40.1 → 40.2 → … → 40.9 → 41 → 41.1 → … -->
-<html lang="es" data-setca-version="40.5">
+<html lang="es" data-setca-version="41">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>SETCA 40.5</title>
+<title>SETCA 41</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
@@ -42,7 +42,7 @@
     const access = window.__setcaAccess || readSavedAccess() || {};
     return String(access.room || '').toLowerCase() === 'excs'
       && participantTeam(access.team) === 'white'
-      && (access.whiteAccess === true || String(access.role || '').toLowerCase() === 'white');
+      && (access.whiteAccess === true || ['white','observer'].includes(String(access.role || '').toLowerCase()));
   };
   window.__SETCA_excsTeamColor = entity => window.__SETCA_entityTeam(entity) === 'red' ? '#ff4d5a' : '#38bdf8';
   window.__SETCA_excsTeamPalette = function(entity){
@@ -1171,7 +1171,7 @@
 
   // Canal ligero para órdenes y posición final. El arrastre intermedio queda
   // solo en la pantalla del instructor; el estado completo sigue siendo autoridad.
-  const __setcaLiveFields = new Set(['x','y','hdg','spd','alt','tgtHdg','tgtSpd','tgtAlt','turn','turnBias','verticalRateFpm','flightProcedure']);
+  const __setcaLiveFields = new Set(['x','y','hdg','spd','alt','tgtHdg','tgtSpd','tgtAlt','turn','turnBias','verticalRateFpm','flightProcedure','aarEnabled','aarTankCount','aarAuto','aarTargetId']);
   const __setcaLivePending = new Map();
   const __setcaLiveRecent = new Map();
   const __setcaLiveFieldVersions = new Map();
@@ -1193,7 +1193,10 @@
         if(procedure===null || procedure===false) clean[key]=false;
         else if(procedure && ['scramble','departure','arrival'].includes(procedure.mode))
           clean[key]=JSON.parse(JSON.stringify(procedure));
-      }else if(key==='turnBias') clean[key]=patch[key]==='L'||patch[key]==='R'?patch[key]:'';
+      }else if(key==='aarEnabled'||key==='aarAuto') clean[key]=patch[key]===true;
+      else if(key==='aarTargetId') clean[key]=String(patch[key]||'').slice(0,110);
+      else if(key==='aarTankCount') clean[key]=Math.max(0,Math.min(2,Math.round(Number(patch[key])||0)));
+      else if(key==='turnBias') clean[key]=patch[key]==='L'||patch[key]==='R'?patch[key]:'';
       else if(patch[key]!==null && patch[key]!=='' && Number.isFinite(Number(patch[key]))) clean[key]=Number(patch[key]);
     }
     return clean;
@@ -1216,6 +1219,8 @@
   }
   window.__SETCA_publishAircraftLive = function(plane,patch,force=false){
     if(__localOnlyMode || window.__SETCA_SCENE_LOADING || !__SETCA_canWriteSharedState() || !plane || !plane.id || !window.__SETCA_isOwnTeam(plane)) return false;
+    if(window.__SETCA_prepareRefuelOrder) patch=window.__SETCA_prepareRefuelOrder(patch);
+    if(patch?.aarAuto===false && plane.aarAuto) __SETCA_applyFlightTargets(plane,patch);
     const clean=__SETCA_cleanLivePatch(patch);
     if(!Object.keys(clean).length) return false;
     const team=String(window.__SETCA_entityTeam(plane) || window.__SETCA_getCurrentTeam() || '').toLowerCase();
@@ -1272,7 +1277,7 @@
     __setcaLiveFieldVersions.set(id,versions);
     if(!Object.keys(patch).length) return;
     if(Object.prototype.hasOwnProperty.call(patch,'turnBias') && patch.turnBias==='') patch.turnBias=null;
-    __SETCA_applyFlightTargets(p,patch);
+    __SETCA_applyFlightTargets(p,patch,true);
     p.__liveAt=Math.max(Number(p.__liveAt)||0,at);
     p.__cmdAt=Math.max(Number(p.__cmdAt)||0,at);
     const recent=__setcaLiveRecent.get(id);
@@ -1301,9 +1306,11 @@
       byTeam.get(team)[key]={id:String(p.id),at,x:Number(p.x)||0,y:Number(p.y)||0,
         hdg:Number(p.hdg)||0,spd:Number(p.spd)||0,alt:Number(p.alt)||0,
         cmdAt:Number(p.__cmdAt)||0,
-        ...(p.flightProcedure || p.__procedureMotion ? {flightProcedure:p.flightProcedure||false,
+        ...(p.flightProcedure || p.__procedureMotion || p.__aarMotion ? {flightProcedure:p.flightProcedure||false,
           tgtHdg:p.tgtHdg,tgtAlt:p.tgtAlt,tgtSpd:p.tgtSpd} : {}),
+        ...(window.__SETCA_aarMotion ? window.__SETCA_aarMotion(p) : {}),
         fuel:Number.isFinite(+p.fuel)?+p.fuel:null,
+        fuelBurnPctPerHour:Number.isFinite(+p.__fuelBurnPctPerHour)?+p.__fuelBurnPctPerHour:null,
         payloadMissiles:Number.isFinite(+p.payloadMissiles)?+p.payloadMissiles:null,
         byClient:__setcaStateClientId,byRole:__SETCA_getSharedWriteRole()};
     }
@@ -1373,7 +1380,15 @@
       p.flightProcedure=update.flightProcedure||null;
       for(const key of ['tgtHdg','tgtAlt','tgtSpd']) if(Number.isFinite(update[key])) p[key]=update[key];
     }
-    for(const key of ['fuel','payloadMissiles']) if(update[key]!==null && Number.isFinite(+update[key])) p[key]=+update[key];
+    for(const key of ['fuel','payloadMissiles','aarTankCount','aarTank1','aarTank2']) if(update[key]!=null && Number.isFinite(+update[key])) p[key]=+update[key];
+    if(update.fuelBurnPctPerHour!=null && Number.isFinite(+update.fuelBurnPctPerHour)) p.__fuelBurnPctPerHour=Math.max(0,+update.fuelBurnPctPerHour);
+    for(const key of ['aarStatus','aarSourceId']) if(typeof update[key]==='string') p[key]=update[key];
+    if(typeof update.aarEnabled==='boolean') p.aarEnabled=update.aarEnabled;
+    if(typeof update.aarAuto==='boolean'){
+      p.aarAuto=update.aarAuto;p.__aarMotion=true;
+      for(const key of ['tgtHdg','tgtSpd','tgtAlt']) if(Number.isFinite(update[key])) p[key]=update[key];
+    }
+    for(const key of ['aarTargetId','aarPhase']) if(typeof update[key]==='string') p[key]=update[key];
     // La réplica ya cumple la orden localmente. Corregir solo una divergencia
     // real evita que una muestra de red tardía haga rebotar el símbolo.
     const age=Math.min(5,Math.max(0,(Date.now()+__setcaServerTimeOffsetMs-at)/1000));
@@ -1400,10 +1415,10 @@
   const __SETCA_DYNAMIC_PLANE_FIELDS = Object.freeze([
     'x','y','hdg','tgtHdg','spd','tgtSpd','alt','tgtAlt','turn','turnBias',
     'routeManualUntil','targetId','beAssignedId','ctxMissileType','vsFpm','verticalRateFpm',
-    'speedRateKmhps','awacsSweepAng','xpdr','name','tipo','fail','fuel','payloadMissiles','payloadMax',
+    'speedRateKmhps','awacsSweepAng','xpdr','name','tipo','fail','fuel','__fuelBurnPctPerHour','payloadMissiles','payloadMax',
     'jamming','awacsCoverage','airRadarRangeNm','radarCeilingFt','sensorAcquireSec','awacsRangeNm',
     'weaponAcquireSec','missileRangeAmraamNm','missileRangeR77Nm','capAssignedId','capTrackDirection','capAssignedAt',
-    'arwyAssignedId','arwyTrackDirection','arwyAssignedAt','flightProcedure','weaponLock','__cmdAt','__cmdPatch'
+    'arwyAssignedId','arwyTrackDirection','arwyAssignedAt','flightProcedure','aarEnabled','aarTankCount','aarTank1','aarTank2','aarStatus','aarSourceId','aarAuto','aarTargetId','aarPhase','weaponLock','__cmdAt','__cmdPatch'
   ]);
 
   function __setcaPlaneWithDynamicFields(base, dynamicSrc){
@@ -1839,7 +1854,7 @@
   // Los puestos EXCS envían únicamente cambios de sus medios existentes.
   // WHITE calcula el movimiento de ambos equipos y conserva un solo reloj.
   const __SETCA_EXCS_COMMAND_FIELDS = ['x','y','hdg','alt','spd','tgtHdg','tgtAlt','tgtSpd','turn','turnBias',
-    'vsFpm','verticalRateFpm','speedRateKmhps','flightProcedure','weaponLock','targetId','beAssignedId','ctxMissileType',
+    'vsFpm','verticalRateFpm','speedRateKmhps','flightProcedure','aarEnabled','aarTankCount','aarAuto','aarTargetId','weaponLock','targetId','beAssignedId','ctxMissileType',
     'routePlan','routeIdx','routeEnabled','routeLoop','routeManualUntil','capAssignedId','capTrackDirection',
     'arwyAssignedId','arwyTrackDirection','awacsCoverage','xpdr','name','fuel','payloadMissiles','payloadMax','jamming',
     'airRadarRangeNm','radarCeilingFt','sensorAcquireSec','awacsRangeNm','weaponAcquireSec','missileRangeAmraamNm','missileRangeR77Nm'];
@@ -1868,8 +1883,8 @@
     const collect=(items,baselines,fields,isPlane=false)=> (Array.isArray(items)?items:[]).filter(window.__SETCA_isOwnTeam).map(entity=>{
       const patch=__setcaExcsDiff(entity,baselines.get(String(entity.id)),fields);
       if(isPlane){
-        for(const key of ['x','y','hdg','spd','alt','vsFpm','speedRateKmhps']) delete patch[key];
-        if(entity.flightProcedure || entity.__procedureMotion){
+        for(const key of ['x','y','hdg','spd','alt','vsFpm','speedRateKmhps','fuel','aarEnabled','aarTankCount','aarAuto','aarTargetId']) delete patch[key];
+        if(entity.flightProcedure || entity.__procedureMotion || entity.__aarMotion){
           for(const key of ['flightProcedure','tgtHdg','tgtAlt','tgtSpd','turnBias']) delete patch[key];
         }
         const live=__setcaExcsLiveSent.get(String(entity.id))||{};
@@ -2342,7 +2357,7 @@ let __setcaLastAppliedRemoteTs = 0;
             __setcaLiveRecent.delete(id);
             return;
           }
-          __SETCA_applyFlightTargets(p,live.patch);
+          __SETCA_applyFlightTargets(p,live.patch,true);
           p.__liveAt=live.at;
           p.__cmdAt=Math.max(Number(p.__cmdAt)||0,live.at);
         });
@@ -3498,6 +3513,8 @@ window.__SETCA_normalizeMissileStats = __normalizeMissileStats;
   .tac-report-section h2{margin:0;text-align:left;font-size:17px;color:#111827;}
   .tac-report-section-note{font-size:10px;color:#64748b;}
   .tac-report-split{display:grid;grid-template-columns:minmax(230px,.72fr) minmax(0,1.7fr);gap:10px;min-width:0;max-width:100%;align-items:stretch;}
+  .tac-report-split.tac-report-team-results{grid-template-columns:repeat(2,minmax(0,1fr));}
+  @media(max-width:650px){.tac-report-split.tac-report-team-results{grid-template-columns:minmax(0,1fr);}}
   .tac-report-detail{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;padding:10px;border:1px solid #cbd5e1;border-radius:6px;background:#f8fafc;align-content:start;}
   .tac-report-detail-item{min-width:0;padding-bottom:5px;border-bottom:1px solid #e2e8f0;}
   .tac-report-detail-item span{display:block;font:800 8px/1.1 ui-monospace,SFMono-Regular,Consolas,monospace;color:#64748b;text-transform:uppercase;}
@@ -7866,11 +7883,15 @@ body.setca-access-locked #setcaGlobalPauseBootNote{display:none!important;}
 #setcaAccessGate .setca-entry-card[data-gate-team="white"][aria-pressed="true"]{border-color:#fff!important;box-shadow:inset 0 0 0 1px #fff;}
 #setcaAccessGate .setca-entry-card:focus-visible{outline:2px solid #fff;outline-offset:3px;}
 .setca-white-access{
-  display:grid;grid-template-columns:minmax(0,1fr) auto auto;align-items:end;gap:8px;
+  display:grid;grid-template-columns:1fr 1fr;align-items:end;gap:8px;
   margin-top:9px;padding:10px;border:1px solid #89939d;border-radius:10px;
   background:linear-gradient(180deg,rgba(48,54,61,.74),rgba(13,17,21,.92));
 }
-.setca-white-access label{display:flex;flex-direction:column;gap:5px;color:#e5e7eb;font-size:10px;font-weight:800;letter-spacing:.09em;}
+.setca-white-access label{grid-column:1/-1;order:1;display:flex;flex-direction:column;gap:5px;color:#e5e7eb;font-size:10px;font-weight:800;letter-spacing:.09em;}
+#gateExcsWhiteValidate{order:2;}
+#gateExcsWhiteCancel{order:3;}
+#gateExcsWhiteObserve{grid-column:1/-1;order:4;min-height:34px;white-space:normal;}
+#gateExcsWhiteError{order:5;}
 #setcaAccessGate #gateExcsWhitePassword{width:100%;min-width:0;height:34px;box-sizing:border-box;border-color:#77828d;background:#090d11;color:#fff;}
 #gateExcsWhiteValidate,#gateExcsWhiteCancel{height:34px;min-height:34px!important;white-space:nowrap;}
 #gateExcsWhiteValidate{border-color:#e5e7eb!important;background:linear-gradient(180deg,#46515b,#28313a)!important;color:#fff!important;}
@@ -15472,7 +15493,18 @@ function getPlaneFlightProcedure(p){
   const mode = String(fp.mode || '').toLowerCase();
   return (mode === 'scramble' || mode === 'departure' || mode === 'arrival') ? fp : null;
 }
-function __SETCA_applyFlightTargets(p,patch){
+function __SETCA_applyFlightTargets(p,patch,fromNetwork=false){
+  if(!fromNetwork && window.__SETCA_prepareRefuelOrder) patch=window.__SETCA_prepareRefuelOrder(patch);
+  if(patch.aarAuto===true){
+    window.__SETCA_clearPlaneCapAssignment?.(p);
+    window.__SETCA_clearPlaneArwyAssignment?.(p);
+    Object.assign(p,{routeEnabled:false,flightProcedure:null,turnBias:null,tgtHdg:p.hdg,tgtSpd:p.spd,tgtAlt:p.alt,aarPhase:'APROXIMANDO',__aarMotion:true});
+  }else if(patch.aarAuto===false && p.aarAuto){
+    // Desenganchar el piloto automático antes de aplicar la orden manual.
+    Object.assign(p,{aarAuto:false,aarPhase:'MANUAL',__aarMotion:true});
+    if(!(window.__SETCA_isManualFlightOrder && window.__SETCA_isManualFlightOrder(patch)))
+      Object.assign(p,{tgtHdg:p.hdg,tgtSpd:p.spd,tgtAlt:p.alt,turnBias:null});
+  }
   const active=getPlaneFlightProcedure(p);
   if(Object.prototype.hasOwnProperty.call(patch,'flightProcedure')){
     const procedure=patch.flightProcedure;
@@ -15569,6 +15601,7 @@ function getPlaneActiveVerticalRateFpm(p){
   if(Number.isFinite(manualProcedureRate) && manualProcedureRate > 0) return manualProcedureRate;
   const procedureRate = Number(fp && fp.verticalRateFpm);
   if(Number.isFinite(procedureRate) && procedureRate > 0) return procedureRate;
+  if(p && p.aarEnabled && p.aarAuto) return 1500;
   return getPlaneConfiguredVerticalRateFpm(p);
 }
 function getPlaneVerticalRateForMenu(p){
@@ -15754,31 +15787,92 @@ function __SETCA_consumeAircraftPayload(plane,amount=1){
   try{ if(window.__SETCA_markAircraftDirty) window.__SETCA_markAircraftDirty(plane); }catch(_){ }
   return true;
 }
+// Perfiles didácticos normalizados: 100 U = depósito propio lleno.
+// No son tablas de un modelo real ni convierten U a litros/kg.
+// Relación de empuje/consumo y resistencia, basada en NASA TSFC y FAA
+// "Aerodynamics for Naval Aviators", apartados de alcance y autonomía.
+// https://www.grc.nasa.gov/www/k-12/airplane/sfc.html
+// https://www.faa.gov/sites/faa.gov/files/regulations_policies/handbooks_manuals/aviation/00-80T-80.pdf
+const __SETCA_FUEL_PROFILES=Object.freeze({
+  fighter:Object.freeze({cruiseKts:420,altFt:30000,burnPctH:45,idlePctH:5}),
+  tanker:Object.freeze({cruiseKts:430,altFt:30000,burnPctH:12.5,idlePctH:1.5}),
+  awacs:Object.freeze({cruiseKts:400,altFt:30000,burnPctH:12.5,idlePctH:1.5}),
+  commercial:Object.freeze({cruiseKts:450,altFt:35000,burnPctH:14,idlePctH:1.8}),
+  transport:Object.freeze({cruiseKts:280,altFt:20000,burnPctH:20,idlePctH:3}),
+  helicopter:Object.freeze({cruiseKts:120,altFt:4000,burnPctH:32,idlePctH:7,rotor:true}),
+  generic:Object.freeze({cruiseKts:330,altFt:22000,burnPctH:30,idlePctH:4})
+});
+function __SETCA_getPlaneFuelProfile(plane){
+  const tipo=normalizePlaneTipoKey(getPlaneTipoDisplay(plane)||'');
+  const profiles=__SETCA_FUEL_PROFILES;
+  if(/caza|fighter/.test(tipo)) return profiles.fighter;
+  if(tipo.includes('tanker')) return profiles.tanker;
+  if(tipo.includes('awacs')) return profiles.awacs;
+  if(/helicopter/.test(tipo)) return profiles.helicopter;
+  if(/transporte|transport/.test(tipo)) return profiles.transport;
+  if(/comercial|commercial|airliner|civil/.test(tipo)) return profiles.commercial;
+  return profiles.generic;
+}
+function __SETCA_fuelAtmosphere(altFt){
+  const h=Math.max(0,Math.min(80000,Number(altFt)||0))*0.3048;
+  const temperature=Math.max(216.65,288.15-0.0065*h);
+  const densityRatio=h<=11000 ? Math.pow(temperature/288.15,4.25588) : 0.29707*Math.exp(-(h-11000)/6341.62);
+  return {densityRatio,soundKts:Math.sqrt(1.4*287.05*temperature)*1.94384449};
+}
+function __SETCA_planeFuelFlow(plane,turnRateDeg=0){
+  const profile=__SETCA_getPlaneFuelProfile(plane);
+  const speedKts=Math.max(0,(Number(plane.spd)||0)*KMH2KTS);
+  const altitude=Math.max(0,Number(plane.alt)||0);
+  const climb=Number(plane.vsFpm)||0,acceleration=Number(plane.speedRateKmhps)||0;
+  const mode=plane.flightProcedure && plane.flightProcedure.mode;
+  const takeoff=mode==='scramble'||mode==='departure';
+  if(altitude<50 && speedKts<30 && acceleration<=0.02 && !takeoff) return profile.idlePctH;
+  const ratio=speedKts/profile.cruiseKts;
+  const speedMps=speedKts/1.94384449;
+  const nSquared=Math.min(81,1+Math.pow(speedMps*Math.abs(turnRateDeg)*Math.PI/180/9.80665,2));
+  let drag;
+  if(profile.rotor){
+    // Potencia de sustentación en estacionario y resistencia al avanzar.
+    drag=(0.65+0.35*Math.pow(ratio,3)+0.6*Math.exp(-4*ratio))*Math.sqrt(nSquared);
+  }else{
+    const atmosphere=__SETCA_fuelAtmosphere(altitude);
+    const reference=__SETCA_fuelAtmosphere(profile.altFt);
+    const q=Math.max(0.15,Math.min(50,atmosphere.densityRatio/reference.densityRatio*ratio*ratio));
+    const mach=speedKts/atmosphere.soundKts;
+    const waveDrag=1+Math.min(3,5*Math.pow(Math.max(0,mach-0.8),2));
+    // Resistencia parásita (q) e inducida (n²/q). Volar demasiado lento
+    // también exige potencia: la curva no disminuye indefinidamente.
+    drag=0.8*q*waveDrag+0.2*nSquared/q;
+  }
+  // Ascenso/aceleración requieren energía; descenso/frenado permiten
+  // reducir potencia. No penalizar ambos sentidos con valores absolutos.
+  const energy=0.8*climb/3000+0.6*acceleration/10;
+  let demand=Math.max(drag*0.2,drag+energy);
+  if(takeoff && altitude<1500) demand=Math.max(demand,mode==='scramble'?3:1.8);
+  if(altitude<50 && speedKts<50 && !takeoff) demand=Math.max(0.12,0.3*ratio+Math.max(0,energy));
+  return Math.max(profile.idlePctH,Math.min(profile.burnPctH*12,profile.burnPctH*demand));
+}
 function __SETCA_updatePlaneFuel(plane,dt,turnDeltaDeg=0){
   if(!plane || typeof plane !== 'object') return 0;
   const step=Math.max(0,Math.min(5,Number(dt)||0));
   let fuel=Number(plane.fuel);
-  if(!Number.isFinite(fuel)) fuel=100;
+  if(plane.fuel==null || !Number.isFinite(fuel)) fuel=100;
   fuel=Math.max(0,Math.min(100,fuel));
   if(step<=0||fuel<=0){
     plane.fuel=fuel;
-    if(fuel<=0) plane.tgtSpd=0;
+    if(fuel<=0){plane.tgtSpd=0;plane.__fuelBurnPctPerHour=0;}
     return 0;
   }
-  const speedKts=Math.max(0,(Number(plane.spd)||0)*KMH2KTS);
-  const speedLoad=Math.pow(Math.max(.2,Math.min(2.4,speedKts/450)),1.55);
   const turnRate=Math.abs(Number(turnDeltaDeg)||0)/Math.max(.02,step);
-  const maneuverLoad=Math.max(0,Math.min(1.8,turnRate/6));
-  const verticalLoad=Math.max(0,Math.min(1.5,Math.abs(Number(plane.vsFpm)||0)/6000));
-  const accelerationLoad=Math.max(0,Math.min(1.4,Math.abs(Number(plane.speedRateKmhps)||0)/120));
-  const groundIdle=(speedKts<30&&Math.max(0,Number(plane.alt)||0)<50)?.16:1;
-  const burnPctPerHour=38*(.42+.50*speedLoad+.38*maneuverLoad+.22*verticalLoad+.18*accelerationLoad)*groundIdle;
-  const consumed=burnPctPerHour*step/3600;
+  const burnPctPerHour=__SETCA_planeFuelFlow(plane,turnRate);
+  const consumed=Math.min(fuel,burnPctPerHour*step/3600);
+  if(plane.__fuelDepletedLogged) delete plane.__fuelDepletedLogged;
   plane.fuel=Math.max(0,fuel-consumed);
   plane.__fuelBurnPctPerHour=burnPctPerHour;
   if(plane.fuel<=0){
     plane.fuel=0;
     plane.tgtSpd=0;
+    plane.__fuelBurnPctPerHour=0;
     if(!plane.__fuelDepletedLogged){
       plane.__fuelDepletedLogged=true;
       try{ if(typeof logEvent==='function') logEvent(`COMBUSTIBLE AGOTADO: ${plane.name||plane.id||'AERONAVE'}`); }catch(_){ }
@@ -15791,7 +15885,145 @@ try{
   window.__SETCA_getAircraftPayload=__SETCA_getAircraftPayload;
   window.__SETCA_consumeAircraftPayload=__SETCA_consumeAircraftPayload;
   window.__SETCA_updatePlaneFuel=__SETCA_updatePlaneFuel;
+  window.__SETCA_planeFuelFlow=__SETCA_planeFuelFlow;
 }catch(_){ }
+// REFUEL: unidades de combustible del simulador. Cada depósito contiene 100;
+// el receptor gana exactamente lo que pierde el donante. Solo calcula el host.
+function __SETCA_aarKind(p){
+  const tipo=normalizePlaneTipoKey(p && (p.tipo||p.tipoAeronave||p.planeType)||'');
+  return tipo.includes('tanker') ? 'tanker' : /caza|fighter/.test(tipo) ? 'receiver' : '';
+}
+function __SETCA_aarFuel(value){
+  return Number.isFinite(Number(value)) && value!=null ? Math.max(0,Math.min(100,Number(value))) : 100;
+}
+function __SETCA_aarStore(p){
+  const count=Number.isFinite(Number(p.aarTankCount)) ? Math.max(0,Math.min(2,Math.round(Number(p.aarTankCount)))) : 2;
+  p.aarTankCount=count;
+  p.aarTank1=__SETCA_aarFuel(p.aarTank1);
+  p.aarTank2=__SETCA_aarFuel(p.aarTank2);
+  return {count,own:__SETCA_aarFuel(p.fuel),total:__SETCA_aarFuel(p.fuel)+(count>0?p.aarTank1:0)+(count>1?p.aarTank2:0)};
+}
+function __SETCA_aarMotion(p){
+  const kind=__SETCA_aarKind(p);
+  if(!kind) return {};
+  if(kind==='tanker') __SETCA_aarStore(p);
+  return {...(typeof p.aarEnabled==='boolean'?{aarEnabled:p.aarEnabled}:{}),aarStatus:p.aarStatus||'',aarSourceId:p.aarSourceId||'',
+    ...(typeof p.aarAuto==='boolean'?{aarAuto:p.aarAuto,aarTargetId:p.aarTargetId||'',aarPhase:p.aarPhase||''}:{}),
+    ...(kind==='tanker'?{aarTankCount:p.aarTankCount,aarTank1:p.aarTank1,aarTank2:p.aarTank2}:{})};
+}
+function __SETCA_aarContact(tanker,receiver){
+  if(!tanker || !receiver || tanker===receiver || !tanker.aarEnabled || !receiver.aarEnabled ||
+    tanker._hit || receiver._hit || isPlaneKillConfirmed(tanker) || isPlaneKillConfirmed(receiver) ||
+    window.__SETCA_entityTeam(tanker)!==window.__SETCA_entityTeam(receiver)) return false;
+  if(![tanker.x,tanker.y,tanker.alt,tanker.spd,tanker.hdg,receiver.x,receiver.y,receiver.alt,receiver.spd,receiver.hdg].every(v=>v!=null && Number.isFinite(Number(v)))) return false;
+  if(Math.min(tanker.alt,receiver.alt)<500 || Math.min(tanker.spd,receiver.spd)<185.2) return false;
+  const angle=(Number(tanker.hdg)-90)*Math.PI/180;
+  const dx=receiver.x-tanker.x,dy=receiver.y-tanker.y;
+  const along=dx*Math.cos(angle)+dy*Math.sin(angle);
+  const lateral=Math.abs(-dx*Math.sin(angle)+dy*Math.cos(angle));
+  return along<0 && along>=-1 && lateral<=0.5 && Math.hypot(dx,dy)<=1 &&
+    Math.abs(tanker.alt-receiver.alt)<=300 && Math.abs(tanker.spd-receiver.spd)<=74.08+1e-9 &&
+    Math.abs(((receiver.hdg-tanker.hdg+540)%360)-180)<=20;
+}
+function __SETCA_isManualFlightOrder(patch){
+  const manual=['x','y','hdg','spd','alt','tgtHdg','tgtSpd','tgtAlt','turn','turnBias','verticalRateFpm','flightProcedure','capAssignedId','arwyAssignedId','routeEnabled'];
+  return !!patch && manual.some(key=>Object.prototype.hasOwnProperty.call(patch,key));
+}
+function __SETCA_prepareRefuelOrder(patch){
+  if(!patch || Object.prototype.hasOwnProperty.call(patch,'aarAuto')) return patch;
+  return __SETCA_isManualFlightOrder(patch) ? {...patch,aarAuto:false} : patch;
+}
+function __SETCA_findAarTanker(receiver,planes){
+  const eligible=(planes||[]).filter(p=>p && p!==receiver && __SETCA_aarKind(p)==='tanker' && p.aarEnabled &&
+    p.id && [p.x,p.y,p.hdg,p.alt,p.spd].every(v=>v!=null && Number.isFinite(Number(v))) &&
+    !p._hit && !isPlaneKillConfirmed(p) && window.__SETCA_entityTeam(p)===window.__SETCA_entityTeam(receiver) &&
+    p.alt>=500 && p.spd>=185.2 && __SETCA_aarStore(p).total>0);
+  const current=eligible.find(p=>String(p.id)===String(receiver.aarTargetId||''));
+  if(receiver.aarTargetId) return current || null;
+  return eligible.sort((a,b)=>Math.hypot(a.x-receiver.x,a.y-receiver.y)-Math.hypot(b.x-receiver.x,b.y-receiver.y)||String(a.id).localeCompare(String(b.id)))[0] || null;
+}
+function __SETCA_applyAarGuidance(p,planes){
+  if(!p || !p.aarEnabled || !p.aarAuto || __SETCA_aarKind(p)!=='receiver' || p._hit || isPlaneKillConfirmed(p)) return false;
+  p.__aarMotion=true;
+  if(p.flightProcedure || p.routeEnabled || p.capAssignedId || p.arwyAssignedId){
+    p.aarAuto=false;p.aarPhase='MANUAL';return false;
+  }
+  if(window.__SETCA_aircraftDragActive && String(window.__SETCA_aircraftDragPlaneId)===String(p.id)) return false;
+  if(p.alt<500 || p.spd<185.2 || __SETCA_aarFuel(p.fuel)<=0){p.aarPhase='ESPERA EN VUELO';return false;}
+  const tanker=__SETCA_findAarTanker(p,planes);
+  if(!tanker){p.aarPhase='TANKER NO DISPONIBLE';return false;}
+  p.aarTargetId=String(tanker.id);
+  const followers=(planes||[]).filter(r=>r && r.aarEnabled && r.aarAuto && String(r.aarTargetId)===String(tanker.id) &&
+    !r._hit && !isPlaneKillConfirmed(r)).sort((a,b)=>String(a.id).localeCompare(String(b.id)));
+  const manualBusy=(planes||[]).some(r=>r && !r.aarAuto && __SETCA_aarKind(r)==='receiver' && __SETCA_aarContact(tanker,r));
+  const slot=Math.max(0,followers.indexOf(p))+(manualBusy?1:0);
+  const offset=0.45+slot*1.4;
+  const heading=(Number(tanker.hdg)-90)*Math.PI/180;
+  const tx=tanker.x-Math.cos(heading)*offset,ty=tanker.y-Math.sin(heading)*offset;
+  const dx=tx-p.x,dy=ty-p.y;
+  const tankerSpeed=tanker.spd/1.852/3600;
+  // Velocidad del punto móvil de formación + corrección gradual del error.
+  // El avión conserva su giro y aceleración físicos: no se teletransporta.
+  const cw=(Number(tanker.tgtHdg??tanker.hdg)-tanker.hdg+360)%360;
+  const left=tanker.turnBias==='L'||(tanker.turnBias!=='R'&&cw>180);
+  const turnRate=Number.isFinite(+tanker.turn)?Math.max(0,+tanker.turn):2;
+  const omega=Math.min(cw,360-cw)>0.1 ? (left?-1:1)*turnRate*Math.PI/180 : 0;
+  const vx=tankerSpeed*Math.cos(heading)+offset*omega*Math.sin(heading)+dx*0.025;
+  const vy=tankerSpeed*Math.sin(heading)-offset*omega*Math.cos(heading)+dy*0.025;
+  p.tgtHdg=(Math.atan2(vy,vx)*180/Math.PI+90+360)%360;
+  p.tgtSpd=Math.max(185.2,Math.min(tanker.spd+333.36,Math.hypot(vx,vy)*1.852*3600));
+  p.tgtAlt=Number(tanker.alt);p.turnBias=null;
+  p.aarPhase=slot>0?'ESPERA DE TURNO':__SETCA_aarContact(tanker,p)?'EN FORMACIÓN':'APROXIMANDO';
+  return true;
+}
+function __SETCA_updateAar(planes,dt){
+  const step=Math.max(0,Math.min(1,Number(dt)||0));
+  if(!step) return;
+  const tankers=[],receivers=[];
+  for(const p of planes||[]){
+    if(!window.__SETCA_isOwnTeam(p)) continue;
+    const kind=__SETCA_aarKind(p);
+    if(!kind) continue;
+    p.aarStatus=p.aarEnabled ? (p.aarAuto?p.aarPhase||'APROXIMANDO':'ESPERA') : '';
+    p.aarSourceId='';
+    if(kind==='tanker'){
+      const store=__SETCA_aarStore(p);
+      if(p.aarEnabled && store.total>0) tankers.push(p);
+      if(p.aarEnabled && store.total<=0) p.aarStatus='VACIO';
+    }else if(p.aarEnabled) receivers.push(p);
+  }
+  // Orden estable: un receptor por tanker y un tanker por receptor por paso.
+  // La transferencia no cambia las órdenes de vuelo ni publica nuevas órdenes.
+  const used=new Set();
+  for(const receiver of receivers.sort((a,b)=>String(a.id).localeCompare(String(b.id)))){
+    const tanker=tankers.filter(t=>!used.has(t.id) && (!receiver.aarAuto || !receiver.aarTargetId || String(t.id)===receiver.aarTargetId) && __SETCA_aarContact(t,receiver))
+      .sort((a,b)=>Math.hypot(a.x-receiver.x,a.y-receiver.y)-Math.hypot(b.x-receiver.x,b.y-receiver.y)||String(a.id).localeCompare(String(b.id)))[0];
+    if(!tanker) continue;
+    used.add(tanker.id);
+    const store=__SETCA_aarStore(tanker);
+    let amount=Math.min(100-__SETCA_aarFuel(receiver.fuel),store.total,2*step);
+    const transferred=amount;
+    for(const key of [...(store.count>0?['aarTank1']:[]),...(store.count>1?['aarTank2']:[]),'fuel']){
+      const available=__SETCA_aarFuel(tanker[key]);
+      const take=Math.min(available,amount);
+      tanker[key]=available-take;amount-=take;
+      if(amount<=0) break;
+    }
+    receiver.fuel=Math.min(100,__SETCA_aarFuel(receiver.fuel)+transferred);
+    receiver.aarSourceId=String(tanker.id);
+    receiver.aarStatus=receiver.fuel>=100-1e-8 ? 'COMPLETO' : 'RECARGANDO';
+    tanker.aarStatus=receiver.aarStatus==='COMPLETO' ? 'CONECTADO' : 'TRANSFIRIENDO';
+  }
+}
+function __SETCA_aarLabel(p){
+  if(!p.aarEnabled || !__SETCA_aarKind(p)) return '';
+  if(__SETCA_aarKind(p)==='tanker'){
+    const store=__SETCA_aarStore(p);
+    return `REFUEL · ${store.total.toFixed(0)}/${(store.count+1)*100} U · ${p.aarStatus||'ESPERA'}`;
+  }
+  return `REFUEL ${Math.floor(__SETCA_aarFuel(p.fuel))}% · ${p.aarStatus||'ESPERA'}`;
+}
+Object.assign(window,{__SETCA_aarKind,__SETCA_aarMotion,__SETCA_aarStore,__SETCA_aarContact,__SETCA_updateAar,__SETCA_aarLabel,__SETCA_isManualFlightOrder,__SETCA_prepareRefuelOrder,__SETCA_findAarTanker,__SETCA_applyAarGuidance});
 function __SETCA_stepPlaneHeading(p,dt){
   const heading=Number.isFinite(+p.hdg)?+p.hdg:0;
   const target=Number.isFinite(+p.tgtHdg)?+p.tgtHdg:heading;
@@ -15821,10 +16053,11 @@ function updatePlane(p,dt){
   }
   const previousHeading=Number.isFinite(+p.hdg)?+p.hdg:(Number.isFinite(+p.tgtHdg)?+p.tgtHdg:0);
   const procedureHoldsPosition = updatePlaneFlightProcedure(p);
+  const aarGuided=__SETCA_applyAarGuidance(p,st.planes);
   updatePlaneSpeed(p,dt);
   try{
-    const capGuided = typeof window.__SETCA_applyCapGuidance === 'function' && window.__SETCA_applyCapGuidance(p,dt);
-    if(!capGuided && typeof window.__SETCA_applyArwyGuidance === 'function') window.__SETCA_applyArwyGuidance(p,dt);
+    const capGuided = !aarGuided && typeof window.__SETCA_applyCapGuidance === 'function' && window.__SETCA_applyCapGuidance(p,dt);
+    if(!aarGuided && !capGuided && typeof window.__SETCA_applyArwyGuidance === 'function') window.__SETCA_applyArwyGuidance(p,dt);
   }catch(_){ }
   __SETCA_stepPlaneHeading(p,dt);
   updatePlaneAltitude(p,dt);
@@ -15846,6 +16079,7 @@ function __SETCA_stepReplicaPlane(p,dt){
   const step=Math.min(0.25,Math.max(0,Number(dt)||0));
   if(!step) return;
   const procedureHoldsPosition=updatePlaneFlightProcedure(p,true);
+  __SETCA_applyAarGuidance(p,st.planes);
   updatePlaneSpeed(p,step);
   updatePlaneAltitude(p,step);
   __SETCA_stepPlaneHeading(p,step);
@@ -16063,6 +16297,13 @@ function drawPlane(p){
     ctx.lineTo(se.x, se.y);
     ctx.stroke();
     ctx.restore();
+  }
+  if(!p.__setcaContactView && !isKillConfirm){
+    const aarLabel=__SETCA_aarLabel(__livePlaneRef);
+    if(aarLabel){
+      ctx.save();ctx.font='bold 10px monospace';ctx.textAlign='center';
+      ctx.fillStyle='#86efac';ctx.fillText(aarLabel,s.x,s.y-(__SETCA_aarKind(__livePlaneRef)==='tanker'?29:15)*planeVisualScale);ctx.restore();
+    }
   }
   const __dbFont = '11px monospace';
   const __dbBeFont = '9px monospace';
@@ -20783,7 +21024,7 @@ function logEvent(txt, source) {
 let telTick = 0;
 
 const __SETCA_REPORT_UI = {
-  aircraftId:'', missileId:'', role:'all', planeState:'all', result:'all', validation:'all', fromSec:0, toSec:null,
+  team:'all', aircraftId:'', missileId:'', role:'all', planeState:'all', result:'all', validation:'all', fromSec:0, toSec:null,
   charts:{alt:null,spd:null,missile:null}
 };
 
@@ -20811,18 +21052,18 @@ function __reportPlaneRecords(){
     const rec=records.get(key); if(name) rec.name=String(name); return rec;
   };
   (tel.rows||[]).forEach(row=>{
-    (row.planes||[]).forEach(p=>ensure(p.id,p.name).samples.push({t:__reportNum(row.t),alt:__reportNum(p.alt),spd:__reportNum(p.spd)}));
+    (row.planes||[]).forEach(p=>{const rec=ensure(p.id,p.name);rec.snapshot=p;rec.samples.push({t:__reportNum(row.t),alt:__reportNum(p.alt),spd:__reportNum(p.spd)});});
   });
   (st.planes||[]).forEach(p=>{ const rec=ensure(p.id,p.name); rec.current=p; if(!rec.samples.length) rec.samples.push({t:__reportNum(st.elapsed),alt:__reportNum(p.alt),spd:__reportNum(p.spd)}); });
   const showAll = !!(window.__SETCA_hasFullAircraftVisibility && window.__SETCA_hasFullAircraftVisibility());
-  return Array.from(records.values()).filter(rec=>isPlaneVisibleToCurrentRole(rec.current)).map(rec=>{
+  return Array.from(records.values()).filter(rec=>isPlaneVisibleToCurrentRole(rec.current||rec.snapshot)).map(rec=>{
     rec.samples.sort((a,b)=>a.t-b.t);
     const alts=rec.samples.map(s=>s.alt).filter(Number.isFinite);
     const spds=rec.samples.map(s=>s.spd).filter(Number.isFinite);
     const first=rec.samples[0]||null, last=rec.samples[rec.samples.length-1]||null, p=rec.current;
     const status=p ? (p._hit?'DERRIBADA':'ACTIVA') : 'FINALIZADA';
     const eventRows=(tel.evts||[]).filter(e=>{ const txt=String(e&&e.txt||'').toLowerCase(); return txt.includes(String(rec.id).toLowerCase())||txt.includes(String(rec.name).toLowerCase()); });
-    return {...rec,role:__reportRole(rec.id),status,kills:__reportNum(p&&p.kills),initialAlt:first?first.alt:null,maxAlt:alts.length?Math.max(...alts):null,minAlt:alts.length?Math.min(...alts):null,finalAlt:p?__reportNum(p.alt):(last?last.alt:null),initialSpd:first?first.spd:null,maxSpd:spds.length?Math.max(...spds):null,minSpd:spds.length?Math.min(...spds):null,finalSpd:p?__reportNum(p.spd):(last?last.spd:null),events:eventRows};
+    return {...rec,team:window.__SETCA_entityTeam(p||rec.snapshot),role:__reportRole(rec.id),status,kills:__reportNum(p&&p.kills),initialAlt:first?first.alt:null,maxAlt:alts.length?Math.max(...alts):null,minAlt:alts.length?Math.min(...alts):null,finalAlt:p?__reportNum(p.alt):(last?last.alt:null),initialSpd:first?first.spd:null,maxSpd:spds.length?Math.max(...spds):null,minSpd:spds.length?Math.min(...spds):null,finalSpd:p?__reportNum(p.spd):(last?last.spd:null),events:eventRows};
   }).sort((a,b)=>a.name.localeCompare(b.name,'es',{numeric:true,sensitivity:'base'}));
 }
 function __reportValidationStageOk(s,phase,role){ return !!(s&&s.phases&&s.phases[phase]&&s.phases[phase][role]&&s.phases[phase][role].ok); }
@@ -20847,7 +21088,7 @@ function __reportMissileRecords(){
     else if(isMiss){ const r=String(mark.reason||'range').toLowerCase(); reason=r==='alt'?'Fuera de altura':(r==='range'?'Fuera de alcance':String(mark.reason||'No impacto')); }
     else if(isActive) reason='Trayectoria activa';
     const validationCount=__reportValidationCount(rec.validation);
-    return {...rec,type:String(a.name||a.type||mark.missileName||last.name||'N/D'),origin:String(a.launcherName||mark.launcherName||last.launcherName||a.launcher||mark.by||'N/D'),target:String(a.targetName||mark.targetName||last.targetName||a.tgt||mark.targetId||'N/D'),state:isActive?'EN VUELO':'FINALIZADO',result,reason,isGtc:String(a.launcherType||mark.launcherType||'').toLowerCase()==='gtc'||!!rec.validation,validationCount,initial:first,final:last};
+    return {...rec,team:window.__SETCA_entityTeam(rec.active||rec.mark),type:String(a.name||a.type||mark.missileName||last.name||'N/D'),origin:String(a.launcherName||mark.launcherName||last.launcherName||a.launcher||mark.by||'N/D'),target:String(a.targetName||mark.targetName||last.targetName||a.tgt||mark.targetId||'N/D'),state:isActive?'EN VUELO':'FINALIZADO',result,reason,isGtc:String(a.launcherType||mark.launcherType||'').toLowerCase()==='gtc'||!!rec.validation,validationCount,initial:first,final:last};
   }).sort((a,b)=>a.id.localeCompare(b.id,'es',{numeric:true,sensitivity:'base'}));
 }
 function __reportValidationHtml(s){
@@ -20938,15 +21179,35 @@ function __reportUpdateMissileDashboard(records){
   const t0=pts.length?__reportNum(pts[0].t):0,labels=pts.map(p=>`${Math.max(0,(__reportNum(p.t)-t0)/1000).toFixed(0)} s`);
   __reportLineChart('missile',canvas,labels,[{label:'Altitud FT',data:pts.map(p=>__reportNum(p.alt)),borderColor:'#111827',tension:.15,pointRadius:0,borderWidth:2},{label:'Velocidad km/h',data:pts.map(p=>__reportNum(p.spd)),borderColor:'#b91c1c',tension:.15,pointRadius:0,borderWidth:2},{label:'Recorrido km',data:pts.map(p=>__reportNum(p.travKM)),borderColor:'#ca8a04',tension:.15,pointRadius:0,borderWidth:1.5}],'VUELO / TRAYECTORIA - '+rec.id,'VALOR');
 }
+function __reportWhiteView(){
+  return !!(window.__SETCA_isWhiteExcsView && window.__SETCA_isWhiteExcsView());
+}
+function __reportTeamFilter(records){
+  return !__reportWhiteView() || __SETCA_REPORT_UI.team==='all' ? records : records.filter(r=>r.team===__SETCA_REPORT_UI.team);
+}
+function __reportGroupedRows(records,renderRow,columns){
+  const empty='<tr><td colspan="'+columns+'">Sin registros para los filtros seleccionados.</td></tr>';
+  if(!__reportWhiteView()) return records.length?records.map(renderRow).join(''):empty;
+  const teams=__SETCA_REPORT_UI.team==='all'?['blue','red']:[__SETCA_REPORT_UI.team];
+  return teams.map(team=>'<tr data-report-team="'+team+'"><th colspan="'+columns+'" style="text-align:left;color:'+(team==='blue'?'#0369a1':'#b91c1c')+'">'+(team==='blue'?'BANDO AZUL / BLUE':'BANDO ROJO / RED')+'</th></tr>'+((rows)=>rows.length?rows.map(renderRow).join(''):empty)(records.filter(r=>r.team===team))).join('');
+}
+function __reportTeamResults(planes,missiles,events){
+  if(!__reportWhiteView()) return '';
+  return '<section class="tac-report-split tac-report-team-results" aria-label="Resultados separados por bando">'+['blue','red'].map(team=>{
+    const p=planes.filter(r=>r.team===team),m=missiles.filter(r=>r.team===team),e=events.filter(r=>r.team===team);
+    const values=[['Aeronaves activas',p.filter(r=>r.status==='ACTIVA').length],['Aeronaves derribadas',p.filter(r=>r.status==='DERRIBADA').length],['Finalizadas',p.filter(r=>r.status==='FINALIZADA').length],['Derribos obtenidos',p.reduce((sum,r)=>sum+r.kills,0)],['Misiles lanzados',Math.max(m.length,e.filter(r=>r.result==='LANZADO').length)],['Impactos',m.filter(r=>r.result==='IMPACTO').length],['No impactos',m.filter(r=>r.result==='NO IMPACTO').length],['Misiles en vuelo',m.filter(r=>r.state==='EN VUELO').length]];
+    return '<div class="tac-report-section" data-team-results="'+team+'"><h2 style="color:'+(team==='blue'?'#0369a1':'#b91c1c')+'">'+(team==='blue'?'BANDO AZUL / BLUE':'BANDO ROJO / RED')+'</h2><div class="tac-report-detail">'+values.map(([label,value])=>'<div class="tac-report-detail-item"><span>'+label+'</span><strong>'+value+'</strong></div>').join('')+'</div></div>';
+  }).join('')+'</section>';
+}
 function __reportUpdatePlaneTable(records){
   const body=document.getElementById('tacPlaneTableBody'); if(!body)return;
   const filtered=records.filter(r=>(__SETCA_REPORT_UI.role==='all'||r.role===__SETCA_REPORT_UI.role)&&(__SETCA_REPORT_UI.planeState==='all'||r.status===__SETCA_REPORT_UI.planeState));
-  body.innerHTML=filtered.length?filtered.map(r=>`<tr data-report-select="aircraft" data-report-id="${__reportEsc(r.id)}" class="${r.id===__SETCA_REPORT_UI.aircraftId?'is-selected':''}"><td>${__reportEsc(r.name)}</td><td>${__reportEsc(r.role)}</td><td><span class="tac-report-status ${__reportStatusClass(r.status)}">${__reportEsc(r.status)}</span></td><td>${r.kills}</td><td>${__reportMetric(Number.isFinite(r.finalSpd)?__reportKts(r.finalSpd):NaN,'KTS')}</td><td>${__reportMetric(r.finalAlt,'FT')}</td></tr>`).join(''):'<tr><td colspan="6">Sin registros para los filtros seleccionados.</td></tr>';
+  body.innerHTML=__reportGroupedRows(filtered,r=>`<tr data-report-select="aircraft" data-report-id="${__reportEsc(r.id)}" class="${r.id===__SETCA_REPORT_UI.aircraftId?'is-selected':''}"><td>${__reportEsc(r.name)}</td><td>${__reportEsc(r.role)}</td><td><span class="tac-report-status ${__reportStatusClass(r.status)}">${__reportEsc(r.status)}</span></td><td>${r.kills}</td><td>${__reportMetric(Number.isFinite(r.finalSpd)?__reportKts(r.finalSpd):NaN,'KTS')}</td><td>${__reportMetric(r.finalAlt,'FT')}</td></tr>`,6);
 }
 function __reportUpdateMissileTable(records){
   const body=document.getElementById('tacMissileTableBody'); if(!body)return;
   const filtered=records.filter(r=>(__SETCA_REPORT_UI.result==='all'||r.result===__SETCA_REPORT_UI.result)&&(__SETCA_REPORT_UI.validation==='all'||(__SETCA_REPORT_UI.validation==='complete'?r.validationCount===3:(__SETCA_REPORT_UI.validation==='partial'?r.validationCount>0&&r.validationCount<3:!r.validation))));
-  body.innerHTML=filtered.length?filtered.map(r=>`<tr data-report-select="missile" data-report-id="${__reportEsc(r.id)}" class="${r.id===__SETCA_REPORT_UI.missileId?'is-selected':''}"><td>${__reportEsc(r.id)}</td><td>${__reportEsc(r.type)}</td><td>${__reportEsc(r.origin)}</td><td>${__reportEsc(r.target)}</td><td><span class="tac-report-status ${__reportStatusClass(r.result)}">${__reportEsc(r.result)}</span></td><td>${__reportEsc(r.state)}</td><td>${__reportEsc(r.reason)}</td><td>${r.validation?`${r.validationCount}/3`:'N/D'}</td></tr>`).join(''):'<tr><td colspan="8">Sin registros para los filtros seleccionados.</td></tr>';
+  body.innerHTML=__reportGroupedRows(filtered,r=>`<tr data-report-select="missile" data-report-id="${__reportEsc(r.id)}" class="${r.id===__SETCA_REPORT_UI.missileId?'is-selected':''}"><td>${__reportEsc(r.id)}</td><td>${__reportEsc(r.type)}</td><td>${__reportEsc(r.origin)}</td><td>${__reportEsc(r.target)}</td><td><span class="tac-report-status ${__reportStatusClass(r.result)}">${__reportEsc(r.result)}</span></td><td>${__reportEsc(r.state)}</td><td>${__reportEsc(r.reason)}</td><td>${r.validation?`${r.validationCount}/3`:'N/D'}</td></tr>`,8);
 }
 function __reportUpdateEvents(events,planeRecords,missileRecords){
   const body=document.getElementById('tacEventsBody'); if(!body)return;
@@ -20962,6 +21223,8 @@ function __reportPreparePrint(){
   Object.values(__SETCA_REPORT_UI.charts||{}).forEach(chart=>{try{const box=chart.canvas&&chart.canvas.parentElement;if(!box)return;chart.resize(Math.max(220,box.clientWidth-6),Math.max(90,box.clientHeight-6));chart.update('none');}catch(_){ }});
 }
 function __reportBindLocalFilters(planes,missiles,events){
+  const teamSelect=document.getElementById('tacTeamFilter');
+  if(teamSelect)teamSelect.addEventListener('change',()=>{__SETCA_REPORT_UI.team=teamSelect.value;__SETCA_REPORT_UI.aircraftId='';__SETCA_REPORT_UI.missileId='';renderReport();});
   const bind=(id,key,handler)=>{const el=document.getElementById(id);if(!el)return;el.addEventListener('change',()=>{__SETCA_REPORT_UI[key]=el.value||'';handler();});};
   bind('tacAircraftSelect','aircraftId',()=>{__reportUpdateAircraftDashboard(planes);__reportUpdatePlaneTable(planes);__reportUpdateEvents(events,planes,missiles);});
   bind('tacMissileSelect','missileId',()=>{__reportUpdateMissileDashboard(missiles);__reportUpdateMissileTable(missiles);__reportUpdateEvents(events,planes,missiles);});
@@ -20973,17 +21236,18 @@ function __reportBindLocalFilters(planes,missiles,events){
   if(from)from.addEventListener('input',()=>{__SETCA_REPORT_UI.fromSec=Math.max(0,__reportNum(from.value));__reportUpdateEvents(events,planes,missiles);});
   if(to)to.addEventListener('input',()=>{__SETCA_REPORT_UI.toSec=Math.max(0,__reportNum(to.value));__reportUpdateEvents(events,planes,missiles);});
   const root=document.getElementById('reportContent');
-  if(root)root.addEventListener('click',e=>{
+  if(root)root.onclick=e=>{
     const row=e.target&&e.target.closest?e.target.closest('tr[data-report-select]'):null;if(!row)return;
     if(row.dataset.reportSelect==='aircraft'){__SETCA_REPORT_UI.aircraftId=row.dataset.reportId||'';const sel=document.getElementById('tacAircraftSelect');if(sel)sel.value=__SETCA_REPORT_UI.aircraftId;__reportUpdateAircraftDashboard(planes);__reportUpdatePlaneTable(planes);}
     if(row.dataset.reportSelect==='missile'){__SETCA_REPORT_UI.missileId=row.dataset.reportId||'';const sel=document.getElementById('tacMissileSelect');if(sel)sel.value=__SETCA_REPORT_UI.missileId;__reportUpdateMissileDashboard(missiles);__reportUpdateMissileTable(missiles);}
-  });
+  };
   const printBtn=document.getElementById('tacReportPrint');if(printBtn)printBtn.addEventListener('click',()=>{__reportPreparePrint();window.print();});
   const refreshBtn=document.getElementById('tacReportRefresh');if(refreshBtn)refreshBtn.addEventListener('click',()=>renderReport());
 }
 function renderReport(){
   const cont=$('#reportContent');if(!cont)return;
-  const planes=__reportPlaneRecords(),missiles=__reportMissileRecords(),events=__reportEventRows();
+  const allPlanes=__reportPlaneRecords(),allMissiles=__reportMissileRecords(),allEvents=__reportEventRows();
+  const planes=__reportTeamFilter(allPlanes),missiles=__reportTeamFilter(allMissiles),events=__reportTeamFilter(allEvents);
   const activePlanes=planes.filter(r=>r.status==='ACTIVA').length,finishedPlanes=planes.length-activePlanes;
   const activeMissiles=missiles.filter(r=>r.state==='EN VUELO').length,hits=missiles.filter(r=>r.result==='IMPACTO').length,fails=missiles.filter(r=>r.result==='NO IMPACTO').length;
   const launchEvents=events.filter(e=>e.result==='LANZADO').length,totalLaunches=Math.max(launchEvents,missiles.length);
@@ -20995,8 +21259,9 @@ function renderReport(){
   const option=(value,label,selected)=>`<option value="${__reportEsc(value)}" ${String(value)===String(selected)?'selected':''}>${__reportEsc(label)}</option>`;
   cont.innerHTML=`<article class="tac-report-doc">
     <header class="tac-report-header"><div><div class="tac-report-eyebrow">H.A.R.P.I.A. / REPORTE TACTICO</div><h1>${__reportEsc(__reportMissionName())}</h1><div class="tac-report-sub">Generado ${__reportEsc(new Date().toLocaleString('es-PE'))} · Tiempo total ${__reportFmtMs(st.elapsed)} · Estado ${__reportEsc(generalState)}</div></div><div class="tac-report-actions"><button id="tacReportRefresh" class="tac-report-btn" type="button">ACTUALIZAR</button><button id="tacReportPrint" class="tac-report-btn" type="button">IMPRIMIR</button></div></header>
+    ${__reportTeamResults(allPlanes,allMissiles,allEvents)}
     <section class="tac-report-kpis"><div class="tac-report-kpi good"><span>Aeronaves en aire</span><strong>${activePlanes}</strong></div><div class="tac-report-kpi"><span>Finalizadas / derribadas</span><strong>${finishedPlanes}</strong></div><div class="tac-report-kpi"><span>Misiles lanzados</span><strong>${totalLaunches}</strong></div><div class="tac-report-kpi good"><span>Impactos</span><strong>${hits}</strong></div><div class="tac-report-kpi bad"><span>Fallos</span><strong>${fails}</strong></div><div class="tac-report-kpi ${activeMissiles?'warn':''}"><span>Trayectorias activas</span><strong>${activeMissiles}</strong></div></section>
-    <section class="tac-report-filters" aria-label="Filtros locales del reporte"><label class="tac-report-filter"><span>Aeronave</span><select id="tacAircraftSelect">${option('','Todas las aeronaves',__SETCA_REPORT_UI.aircraftId)}${planes.map(r=>option(r.id,r.name,__SETCA_REPORT_UI.aircraftId)).join('')}</select></label><label class="tac-report-filter"><span>Misil</span><select id="tacMissileSelect">${option('','Todos los misiles',__SETCA_REPORT_UI.missileId)}${missiles.map(r=>option(r.id,`${r.id} · ${r.type}`,__SETCA_REPORT_UI.missileId)).join('')}</select></label><label class="tac-report-filter"><span>Rol</span><select id="tacRoleFilter">${option('all','Todos',__SETCA_REPORT_UI.role)}${roles.map(r=>option(r,r,__SETCA_REPORT_UI.role)).join('')}</select></label><label class="tac-report-filter"><span>Estado aeronave</span><select id="tacPlaneStateFilter">${['all','ACTIVA','FINALIZADA','DERRIBADA'].map(v=>option(v,v==='all'?'Todos':v,__SETCA_REPORT_UI.planeState)).join('')}</select></label><label class="tac-report-filter"><span>Resultado misil</span><select id="tacResultFilter">${['all','IMPACTO','NO IMPACTO','TRAYECTORIA ACTIVA','SIN REGISTRO'].map(v=>option(v,v==='all'?'Todos':v,__SETCA_REPORT_UI.result)).join('')}</select></label><label class="tac-report-filter"><span>Validacion</span><select id="tacValidationFilter">${option('all','Todas',__SETCA_REPORT_UI.validation)}${option('complete','Completa 3/3',__SETCA_REPORT_UI.validation)}${option('partial','Parcial',__SETCA_REPORT_UI.validation)}${option('none','Sin registro',__SETCA_REPORT_UI.validation)}</select></label><label class="tac-report-filter"><span>Tiempo desde (s)</span><input id="tacTimeFrom" type="number" min="0" max="${maxSec}" value="${__SETCA_REPORT_UI.fromSec}"></label><label class="tac-report-filter"><span>Tiempo hasta (s)</span><input id="tacTimeTo" type="number" min="0" max="${maxSec}" value="${__SETCA_REPORT_UI.toSec}"></label></section>
+    <section class="tac-report-filters" aria-label="Filtros locales del reporte">${__reportWhiteView()?`<label class="tac-report-filter"><span>Bando a analizar</span><select id="tacTeamFilter">${option('all','BLUE + RED (separados)',__SETCA_REPORT_UI.team)}${option('blue','AZUL / BLUE',__SETCA_REPORT_UI.team)}${option('red','ROJO / RED',__SETCA_REPORT_UI.team)}</select></label>`:''}<label class="tac-report-filter"><span>Aeronave</span><select id="tacAircraftSelect">${option('','Todas las aeronaves',__SETCA_REPORT_UI.aircraftId)}${planes.map(r=>option(r.id,r.name,__SETCA_REPORT_UI.aircraftId)).join('')}</select></label><label class="tac-report-filter"><span>Misil</span><select id="tacMissileSelect">${option('','Todos los misiles',__SETCA_REPORT_UI.missileId)}${missiles.map(r=>option(r.id,`${r.id} · ${r.type}`,__SETCA_REPORT_UI.missileId)).join('')}</select></label><label class="tac-report-filter"><span>Rol</span><select id="tacRoleFilter">${option('all','Todos',__SETCA_REPORT_UI.role)}${roles.map(r=>option(r,r,__SETCA_REPORT_UI.role)).join('')}</select></label><label class="tac-report-filter"><span>Estado aeronave</span><select id="tacPlaneStateFilter">${['all','ACTIVA','FINALIZADA','DERRIBADA'].map(v=>option(v,v==='all'?'Todos':v,__SETCA_REPORT_UI.planeState)).join('')}</select></label><label class="tac-report-filter"><span>Resultado misil</span><select id="tacResultFilter">${['all','IMPACTO','NO IMPACTO','TRAYECTORIA ACTIVA','SIN REGISTRO'].map(v=>option(v,v==='all'?'Todos':v,__SETCA_REPORT_UI.result)).join('')}</select></label><label class="tac-report-filter"><span>Validacion</span><select id="tacValidationFilter">${option('all','Todas',__SETCA_REPORT_UI.validation)}${option('complete','Completa 3/3',__SETCA_REPORT_UI.validation)}${option('partial','Parcial',__SETCA_REPORT_UI.validation)}${option('none','Sin registro',__SETCA_REPORT_UI.validation)}</select></label><label class="tac-report-filter"><span>Tiempo desde (s)</span><input id="tacTimeFrom" type="number" min="0" max="${maxSec}" value="${__SETCA_REPORT_UI.fromSec}"></label><label class="tac-report-filter"><span>Tiempo hasta (s)</span><input id="tacTimeTo" type="number" min="0" max="${maxSec}" value="${__SETCA_REPORT_UI.toSec}"></label></section>
     <section class="tac-report-section"><div class="tac-report-section-head"><h2>Dashboard de aeronaves</h2><div class="tac-report-section-note">Telemetria local · filtros sin sincronizacion</div></div><div class="tac-report-split"><div id="tacAircraftDetail" class="tac-report-detail"></div><div class="tac-report-charts"><div class="tac-report-chart"><canvas id="tacAltChart"></canvas></div><div class="tac-report-chart"><canvas id="tacSpdChart"></canvas></div></div></div></section>
     <section class="tac-report-section"><div class="tac-report-section-head"><h2>Dashboard de misiles tierra-aire</h2><div class="tac-report-section-note">Un grafico dinamico por misil seleccionado</div></div><div class="tac-report-split"><div id="tacMissileDetail" class="tac-report-detail"></div><div class="tac-report-chart single"><canvas id="tacMissileChart"></canvas></div></div><div class="tac-report-table-wrap"><table class="tac-report-table"><thead><tr><th>ID</th><th>Tipo</th><th>Origen</th><th>Destino</th><th>Condicion</th><th>Estado</th><th>Motivo</th><th>Validacion</th></tr></thead><tbody id="tacMissileTableBody"></tbody></table></div></section>
     <section class="tac-report-section"><div class="tac-report-section-head"><h2>Estado final de aeronaves</h2><div class="tac-report-section-note">Callsign, rol, condicion y valores finales</div></div><div class="tac-report-table-wrap"><table class="tac-report-table"><thead><tr><th>Nombre / callsign</th><th>Rol</th><th>Estado final</th><th>Derribos</th><th>Velocidad final</th><th>Altitud final</th></tr></thead><tbody id="tacPlaneTableBody"></tbody></table></div></section>
@@ -22016,6 +22281,7 @@ function loop(ts){
       __setcaTickGuard++;
       __SETCA_AUTH_TICK_SEQ++;
       st.planes.forEach(p=>updatePlane(p,simStep));
+      __SETCA_updateAar(st.planes,simStep);
       if(excsSession){
         updateMissiles(simStep, {excludeGtc:true});
         updatePairs();
@@ -26453,7 +26719,7 @@ document.addEventListener('keydown', (ev)=>{
     <div class="setca-gate-head">
       <div>
         <div class="setca-gate-kicker-row"><button type="button" id="setcaGodDot" class="setca-god-dot" aria-label="Abrir ADMINISTRATOR" title="ADMINISTRATOR">A</button><div class="setca-gate-kicker">Acceso inicial obligatorio</div></div>
-        <h2 id="gateHeading">SETCA 40.5</h2>
+        <h2 id="gateHeading">SETCA 41</h2>
         <p id="gateDescription" hidden></p>
       </div>
       <div class="setca-gate-badge-wrap"><div id="setcaGateRoomBadge" class="setca-gate-badge">SIN SALA</div></div>
@@ -26511,6 +26777,7 @@ document.addEventListener('keydown', (ev)=>{
             <input id="gateExcsWhitePassword" class="ghost focusable" type="password" autocomplete="current-password" placeholder="SETCA-WHITE-2026">
           </label>
           <button type="button" id="gateExcsWhiteValidate" class="btn mini focusable">INGRESAR WHITE</button>
+          <button type="button" id="gateExcsWhiteObserve" class="btn mini focusable ghost">OBSERVAR SIN CLAVE · BLUE + RED</button>
           <button type="button" id="gateExcsWhiteCancel" class="btn mini focusable ghost">CANCELAR</button>
           <span id="gateExcsWhiteError" role="alert" aria-live="polite"></span>
         </div>
@@ -29499,6 +29766,8 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
   let odiBeMenu = null;
   let odiBeTargetPlaneId = null;
   let arrivalSelection = null;
+  let refuelSelection = null;
+  let refuelPickMouseDown = false;
 
   function isPlanningAircraftContext(){
     try{
@@ -29526,6 +29795,43 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     const cue = procedureCue();
     cue.style.display = 'none';
     cue.textContent = '';
+  }
+  function refuelCue(){
+    let cue=document.getElementById('setcaRefuelPickCue');
+    if(!cue){
+      cue=document.createElement('div');cue.id='setcaRefuelPickCue';
+      cue.setAttribute('role','status');cue.setAttribute('aria-live','polite');document.body.appendChild(cue);
+    }
+    return cue;
+  }
+  function stopRefuelSelection(){
+    refuelSelection=null;
+    document.body.classList.remove('setca-refuel-pick');
+    const cue=document.getElementById('setcaRefuelPickCue');
+    if(cue){cue.style.display='none';cue.textContent='';}
+  }
+  function startRefuelSelection(p){
+    stopArrivalSelection();
+    refuelSelection={planeId:String(p.id)};
+    hideMenu();
+    document.body.classList.add('setca-refuel-pick');
+    const cue=refuelCue();
+    cue.textContent=`REFUEL ${p.name||p.id}: elige un tanker activo · ESC cancelar`;
+    cue.style.display='flex';
+    return true;
+  }
+  function findRefuelTankerAtClient(receiver,clientX,clientY){
+    const rect=cvs.getBoundingClientRect(),px=clientX-rect.left,py=clientY-rect.top;
+    if(px<0||py<0||px>rect.width||py>rect.height) return null;
+    let selected=null,best=planePickThresholdPx();
+    for(const tanker of st.planes||[]){
+      if(!tanker || !isPlaneVisibleToCurrentRole(tanker) ||
+        __SETCA_findAarTanker({...receiver,aarTargetId:String(tanker.id)},[tanker])!==tanker) continue;
+      const visual=window.__SETCA_interpolatedPlane?window.__SETCA_interpolatedPlane(tanker):tanker;
+      const point=toScreen(visual.x,visual.y),distance=Math.hypot(point.x-px,point.y-py);
+      if(distance<=best){selected=tanker;best=distance;}
+    }
+    return selected;
   }
   function commitFlightProcedure(p, procedure, kind){
     if(!p) return false;
@@ -29594,6 +29900,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     return committed;
   }
   function startArrivalSelection(){
+    stopRefuelSelection();
     const p = getTargetPlane();
     if(!p || isPlanningAircraftContext()) return false;
     const active = getPlaneFlightProcedure(p);
@@ -29738,6 +30045,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
       stl.textContent = `
         #setcaPlaneBeCtx{
           position:fixed; z-index:10040; width:440px; max-width:calc(100vw - 16px); display:none;
+          max-height:calc(100vh - 20px);overflow-y:auto;
           box-sizing:border-box; padding:10px;
           background:#11151a; color:#f4f7fa;
           border:1px solid #4b5661; border-radius:8px;
@@ -29854,7 +30162,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
         #setcaPlaneBeCtx .ctxHint{
           margin-top:7px; color:#8fa0ad; font-size:10px; line-height:1.2; text-align:right;
         }
-        #setcaArrivalPickCue{
+        #setcaArrivalPickCue,#setcaRefuelPickCue{
           position:fixed; z-index:10045; left:50%; top:54px; transform:translateX(-50%);
           display:none; align-items:center; justify-content:center;
           max-width:calc(100vw - 24px); min-height:32px; box-sizing:border-box;
@@ -29863,7 +30171,8 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
           padding:7px 12px; font:800 11px/1.2 system-ui,Segoe UI,Roboto,Arial,sans-serif;
           pointer-events:none;
         }
-        body.setca-arrival-pick #radar{ cursor:crosshair !important; }
+        body.setca-arrival-pick #radar,body.setca-refuel-pick #radar{ cursor:crosshair !important; }
+        #setcaPlaneAarTankBars .aarTankRow{margin-top:8px;}
         @media (max-width:440px){
           #setcaPlaneBeCtx{ width:calc(100vw - 16px); padding:8px; }
           #setcaPlaneBeCtx .ctxGrid{ gap:7px; }
@@ -29960,10 +30269,22 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
             <span class="ctxResourceBar"><i id="setcaPlaneCtxFuelBar"></i></span>
           </div>
         </div>
+        <div class="ctxResource ctxHidden" id="setcaPlaneAarPanel">
+          <div class="ctxResourceTop"><span>AIR TO AIR REFUEL</span><strong id="setcaPlaneAarState"></strong></div>
+          <div id="setcaPlaneAarFuel" style="margin-top:6px;font:11px monospace"></div>
+          <div id="setcaPlaneAarTankBars" class="ctxHidden">
+            ${['PROPIO','TANQUE 1','TANQUE 2'].map((label,index)=>`<div class="aarTankRow" id="setcaPlaneAarTankRow${index}"><div class="ctxResourceTop"><span>${label}</span><strong id="setcaPlaneAarTankValue${index}">100%</strong></div><span class="ctxResourceBar" role="progressbar" aria-label="${label}" aria-valuemin="0" aria-valuemax="100" id="setcaPlaneAarTankProgress${index}"><i id="setcaPlaneAarTankBar${index}"></i></span></div>`).join('')}
+          </div>
+          <button type="button" data-act="aar-auto" id="setcaPlaneAarAuto" class="btn mini ctxHidden" style="margin-top:6px;width:100%">CANCELAR APROXIMACIÓN</button>
+          <label id="setcaPlaneAarTanksLabel" class="ctxFld" style="margin-top:6px"><span class="ctxLbl">DEPÓSITOS ADICIONALES · MÁX. 2</span>
+            <select id="setcaPlaneAarTanks"><option value="0">0</option><option value="1">1</option><option value="2">2</option></select>
+          </label>
+        </div>
         <div class="ctxProcedureRow" id="setcaPlaneProcedureRow">
           <button type="button" data-act="scramble" title="Despegue táctico rápido">SCRAMBLE</button>
           <button type="button" data-act="departure" title="Salida controlada">DPT</button>
           <button type="button" data-act="arrival" title="Seleccionar punto de llegada">ARR</button>
+          <button type="button" data-act="aar" class="ctxHidden" title="Activar o cancelar recarga en vuelo">REFUEL</button>
         </div>
         <div class="ctxFoot">
           <button type="button" data-act="lock">LOCK</button>
@@ -29984,6 +30305,8 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
         if(act === 'scramble'){ startDepartureProcedure('scramble'); return; }
         if(act === 'departure'){ startDepartureProcedure('departure'); return; }
         if(act === 'arrival'){ startArrivalSelection(); return; }
+        if(act === 'aar'){ setMenuAar(); return; }
+        if(act === 'aar-auto'){ setMenuAar(undefined,true); return; }
         if(act === 'lock'){ toggleMenuWeaponLock(); return; }
         if(act === 'delete'){ deleteTargetPlane(); return; }
         if(act === 'apply' || act === 'close'){
@@ -30075,13 +30398,76 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     sel.innerHTML = buildGlobalTargetOptions(p.id, 'Sin objetivo');
     sel.value = getGlobalTargetEntries(p.id).some(x => String(x.id) === cur) ? cur : '';
   }
+  function setMenuAar(tankCount,autoOnly=false){
+    const p=getTargetPlane(),access=window.__setcaAccess||{};
+    if(!p || !window.__SETCA_isOwnTeam(p) || !__SETCA_aarKind(p) ||
+      !(access.role==='default' || window.__SETCA_isExcsWhiteController())) return false;
+    if(tankCount!==undefined && (p.aarEnabled || !isGroundProcedureReady(p))) return false;
+    if(autoOnly && (!p.aarEnabled || __SETCA_aarKind(p)!=='receiver')) return false;
+    if(tankCount===undefined && __SETCA_aarKind(p)==='receiver' &&
+      ((!autoOnly&&!p.aarEnabled)||(autoOnly&&!p.aarAuto))) return startRefuelSelection(p);
+    const patch=autoOnly ? {aarAuto:!p.aarAuto} : tankCount===undefined ? {aarEnabled:!p.aarEnabled} : {aarTankCount:Math.max(0,Math.min(2,Math.round(Number(tankCount)||0)))};
+    if(tankCount===undefined && __SETCA_aarKind(p)==='receiver'){
+      if(!autoOnly) patch.aarAuto=patch.aarEnabled;
+      patch.aarTargetId='';
+    }
+    __SETCA_applyFlightTargets(p,patch);
+    if(!p.aarEnabled){p.aarStatus='';p.aarSourceId='';}
+    __SETCA_pushInstructorCommandNow(p,patch);
+    refreshMenuResourceIndicators(p);
+    return true;
+  }
   function refreshMenuResourceIndicators(p){
     const m=ensureMenu();
     const row=m.querySelector('#setcaPlaneCtxResourceRow');
     const live=(p&&p.__setcaContactView)?getTargetPlane():p;
     const own=!!(live&&window.__SETCA_isOwnTeam(live));
     if(row) row.classList.toggle('ctxHidden',!own);
-    if(!own) return;
+    if(!own){m.querySelector('#setcaPlaneAarPanel')?.classList.add('ctxHidden');return;}
+    const aarKind=__SETCA_aarKind(live);
+    const aarPanel=m.querySelector('#setcaPlaneAarPanel'),aarButton=m.querySelector('[data-act="aar"]');
+    if(aarPanel) aarPanel.classList.toggle('ctxHidden',!aarKind);
+    if(aarButton){
+      aarButton.classList.toggle('ctxHidden',!aarKind);
+      aarButton.textContent=live.aarEnabled?'CANCEL REFUEL':'REFUEL';
+      aarButton.classList.toggle('is-active',!!live.aarEnabled);
+      aarButton.setAttribute('aria-pressed',String(!!live.aarEnabled));
+    }
+    if(aarKind){
+      const state=m.querySelector('#setcaPlaneAarState'),info=m.querySelector('#setcaPlaneAarFuel');
+      const autoButton=m.querySelector('#setcaPlaneAarAuto');
+      if(autoButton){
+        autoButton.classList.toggle('ctxHidden',aarKind!=='receiver'||!live.aarEnabled);
+        autoButton.textContent=live.aarAuto?'CANCELAR APROXIMACIÓN':'REANUDAR APROXIMACIÓN';
+        autoButton.setAttribute('aria-pressed',String(!!live.aarAuto));
+      }
+      if(state) state.textContent=live.aarEnabled?(live.aarStatus||'ESPERA'):'INACTIVO';
+      const tankLabel=m.querySelector('#setcaPlaneAarTanksLabel'),tanks=m.querySelector('#setcaPlaneAarTanks');
+      if(tankLabel) tankLabel.classList.toggle('ctxHidden',aarKind!=='tanker');
+      const tankBars=m.querySelector('#setcaPlaneAarTankBars');
+      if(tankBars) tankBars.classList.toggle('ctxHidden',aarKind!=='tanker');
+      if(aarKind==='tanker'){
+        const store=__SETCA_aarStore(live);
+        if(info) info.textContent=`TOTAL ${store.total.toFixed(1)} / ${(store.count+1)*100} U`;
+        [store.own,live.aarTank1,live.aarTank2].forEach((amount,index)=>{
+          m.querySelector('#setcaPlaneAarTankRow'+index)?.classList.toggle('ctxHidden',index>store.count);
+          const value=m.querySelector('#setcaPlaneAarTankValue'+index),bar=m.querySelector('#setcaPlaneAarTankBar'+index);
+          if(value)value.textContent=`${amount.toFixed(1)}%`;
+          if(bar)bar.style.width=`${amount.toFixed(2)}%`;
+          m.querySelector('#setcaPlaneAarTankProgress'+index)?.setAttribute('aria-valuenow',amount.toFixed(1));
+        });
+        if(tanks){
+          tanks.value=String(store.count);tanks.disabled=!!live.aarEnabled||!isGroundProcedureReady(live);
+          tanks.title='Configurar en tierra, detenido y con REFUEL desactivado.';
+          tanks.onchange=()=>setMenuAar(tanks.value);
+        }
+      }else if(info){
+        const donor=(st.planes||[]).find(x=>x.id===(live.aarSourceId||live.aarTargetId));
+        const store=donor?__SETCA_aarStore(donor):null;
+        info.textContent=`RECARGA ${Math.floor(__SETCA_aarFuel(live.fuel))}%`+(donor?` · ${live.aarSourceId?'CONECTADO':'DESTINO'} ${donor.name||donor.id}: ${store.total.toFixed(1)} U`:
+          live.aarAuto?' · Esperando un tanker REFUEL activo de tu bando.':' · CONTROL MANUAL · REFUEL disponible al colocarte detrás de un tanker.');
+      }
+    }
     const payload=__SETCA_getAircraftPayload(live);
     const payloadPct=payload.max>0?(payload.remaining/payload.max)*100:0;
     const fuel=Math.max(0,Math.min(100,Number.isFinite(+live.fuel)?+live.fuel:100));
@@ -30097,13 +30483,12 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
       payloadResource.classList.toggle('is-caution',payload.remaining>0&&payload.remaining<=2);
       payloadResource.classList.toggle('is-critical',payload.remaining<=0);
     }
-    if(fuelValue) fuelValue.textContent=`${Math.round(fuel)}%`;
+    if(fuelValue) fuelValue.textContent=`${fuel.toFixed(1)}%`;
     if(fuelBar) fuelBar.style.width=`${fuel.toFixed(1)}%`;
     if(fuelResource){
       fuelResource.classList.toggle('is-caution',fuel>15&&fuel<=35);
       fuelResource.classList.toggle('is-critical',fuel<=15);
-      const burn=Number(live.__fuelBurnPctPerHour);
-      fuelResource.title=Number.isFinite(burn)?`CONSUMO ACTUAL ESTIMADO · ${burn.toFixed(1)} %/H`:'CONSUMO DINÁMICO SEGÚN VELOCIDAD Y MANIOBRA';
+      fuelResource.removeAttribute('title');
     }
   }
   function refreshMenuWeaponControls(p){
@@ -30295,8 +30680,8 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
       return true;
     }
     const structuralState=()=>JSON.stringify([
-      p.name,p.tipo,p.xpdr,p.ctxMissileType,p.targetId,p.beAssignedId,p.weaponLock,
-      p.verticalRateFpm,st.roles&&st.roles[p.id]
+      p.name,p.tipo,String(p.xpdr||''),p.ctxMissileType,p.targetId,p.beAssignedId,p.weaponLock,
+      st.roles&&st.roles[p.id]
     ]);
     const structuralBefore=structuralState();
     const beSel = m.querySelector('#setcaPlaneCtxBe');
@@ -30371,7 +30756,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     if(procedureBefore && altitudeEdited) liveCommand.tgtAlt=p.tgtAlt;
     if(procedureBefore && speedEdited) liveCommand.tgtSpd=p.tgtSpd;
     if(procedureBefore && !getPlaneFlightProcedure(p)) liveCommand.flightProcedure=false;
-    if(rateEdited && procedureBefore) liveCommand.verticalRateFpm=p.verticalRateFpm;
+    if(rateEdited) liveCommand.verticalRateFpm=p.verticalRateFpm;
     if(Object.keys(liveCommand).length && window.__SETCA_publishAircraftLive)
       window.__SETCA_publishAircraftLive(p,liveCommand,true);
     if(callsignVal) p.name = callsignVal; else p.name = String(p.id || '');
@@ -30423,6 +30808,8 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     m.style.top = y + 'px';
   }
   function openAircraftContextAt(clientX, clientY, planeOrId){
+    if(window.__SETCA_isObserverReadOnly && window.__SETCA_isObserverReadOnly()) return false;
+    stopRefuelSelection();
     const p = (planeOrId && typeof planeOrId === 'object')
       ? planeOrId
       : (st.planes || []).find(item=>String(item && item.id || '') === String(planeOrId || ''));
@@ -30438,6 +30825,36 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     return true;
   }
   window.__SETCA_openAircraftContextMenuAt = openAircraftContextAt;
+
+  document.addEventListener('mousedown',(e)=>{
+    if(!refuelSelection){refuelPickMouseDown=false;return;}
+    if(e.button===2){refuelPickMouseDown=false;consume(e);stopRefuelSelection();return;}
+    if(e.button!==0||e.target!==cvs) return;
+    refuelPickMouseDown=true;
+    consume(e);
+    const p=(st.planes||[]).find(x=>String(x.id)===refuelSelection.planeId);
+    const access=window.__setcaAccess||{};
+    if(!p || !window.__SETCA_isOwnTeam(p) ||
+      !(access.role==='default'||window.__SETCA_isExcsWhiteController())){stopRefuelSelection();return;}
+    const tanker=findRefuelTankerAtClient(p,e.clientX,e.clientY);
+    if(!tanker){refuelCue().textContent='Elige un tanker activo de tu bando · ESC cancelar';return;}
+    const patch={aarEnabled:true,aarAuto:true,aarTargetId:String(tanker.id)};
+    __SETCA_applyFlightTargets(p,patch);
+    __SETCA_pushInstructorCommandNow(p,patch);
+    st.sel=[p.id];
+    stopRefuelSelection();
+  },true);
+  document.addEventListener('mouseup',(e)=>{
+    if(refuelPickMouseDown&&e.button===0) consume(e);
+  },true);
+  document.addEventListener('click',(e)=>{
+    if(!refuelPickMouseDown||e.target!==cvs) return;
+    consume(e);refuelPickMouseDown=false;
+  },true);
+  document.addEventListener('keydown',(e)=>{
+    if(!refuelSelection||e.key!=='Escape') return;
+    consume(e);stopRefuelSelection();
+  },true);
 
   document.addEventListener('mousedown', (e)=>{
     if(!arrivalSelection) return;
@@ -30483,7 +30900,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     if(m.contains(e.target)) return;
     hideMenu();
   }, true);
-  addEventListener('blur', (e)=>{ if(e.target === window) hideMenu(); }, false);
+  addEventListener('blur', (e)=>{ if(e.target === window){hideMenu();stopRefuelSelection();} }, false);
 
   cvs.addEventListener('contextmenu', (e)=>{
     if(window.st && st.modoObservador) return;
@@ -32158,6 +32575,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
   const excsWhiteAccess = document.getElementById('gateExcsWhiteAccess');
   const excsWhitePassword = document.getElementById('gateExcsWhitePassword');
   const excsWhiteValidate = document.getElementById('gateExcsWhiteValidate');
+  const excsWhiteObserve = document.getElementById('gateExcsWhiteObserve');
   const excsWhiteCancel = document.getElementById('gateExcsWhiteCancel');
   const excsWhiteError = document.getElementById('gateExcsWhiteError');
   const excsBrief = document.getElementById('gateExcsBrief');
@@ -32287,6 +32705,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
     // las del rival continúan sujetas a cobertura y adquisición radar/AWACS/GTC.
     const access = window.__setcaAccess || {};
     if(window.__SETCA_getCurrentTeam && window.__SETCA_getCurrentTeam() === 'white' && access.whiteAccess === true) return true;
+    if(window.__SETCA_isWhiteExcsView && window.__SETCA_isWhiteExcsView()) return true;
     const own = !p || !window.__SETCA_isOwnTeam || window.__SETCA_isOwnTeam(p);
     if(String(access.room || '').toLowerCase() === 'excs' && own) return true;
     return own && (!!access.planning || String(access.role || '').toLowerCase() === 'default');
@@ -32896,12 +33315,12 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
       updateGateUI();
     }
   }
-  async function __completeExcsEntry(isWhite, preparation=false){
+  async function __completeExcsEntry(isWhite, preparation=false, observer=false){
     if(excsEntryCompleting) return;
     excsEntryCompleting = true;
     try{
-      const team = isWhite ? 'white' : window.__SETCA_normalizeTeam(gateState.team);
-      const role = isWhite ? 'white' : validAccessRole(gateState.role);
+      const team = isWhite || observer ? 'white' : window.__SETCA_normalizeTeam(gateState.team);
+      const role = observer ? 'observer' : isWhite ? 'white' : validAccessRole(gateState.role);
       const callsign = gateState.callsign.trim();
       // En EXCS los cupos operativos los controla WHITE en el Briefing Room;
       // no se aplica el bloqueo ordinario de un instructor por bando.
@@ -32909,7 +33328,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
         excsPreparation:!!isWhite, exerciseName:__currentExcsTitle(), ts:Date.now()};
       saveSession(access);
       try{ localStorage.setItem('setca_username', callsign); }catch(_){ }
-      if(!isWhite){ try{ await set(ref(db, `rooms/${EXCS_ROOM_ID}/briefRoom/waiting/${__getClientUid()}`), null); }catch(_){ } }
+      if(!isWhite && !observer){ try{ await set(ref(db, `rooms/${EXCS_ROOM_ID}/briefRoom/waiting/${__getClientUid()}`), null); }catch(_){ } }
       const targetHash = '#' + EXCS_ROOM_ID;
       if(location.hash !== targetHash) location.hash = targetHash;
       location.reload();
@@ -33002,7 +33421,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
       card.disabled = !teamReady || gateEntryBusy || occupied || full || whiteExcs || excsAwaitingStart;
       card.title = occupied ? 'Instructor del bando: ' + selectedInstructor : (full ? 'Cupo completo para este rol.' : '');
     });
-    hints.team.textContent = whiteChoice ? 'WHITE TEAM seleccionado · ingresa la clave para continuar como Instructor General.'
+    hints.team.textContent = whiteChoice ? 'WHITE TEAM · con clave para dirigir, o sin clave para observar BLUE + RED.'
       : teamReady ? window.__SETCA_teamLabel(team) + ' seleccionado.' : (excs ? 'Selecciona BLUE, RED o WHITE para continuar.' : 'Selecciona BLUE o RED para continuar.');
     hints.role.textContent = instructorOccupied ? 'La sala ya tiene instructor: ' + selectedInstructor + '. Elige otro rol o vuelve para cambiar de sala.'
       : roleReady ? 'Rol elegido: ' + roleToLabel(chosenRole) : teamReady ? 'Selecciona el puesto que vas a desempeñar.' : 'Primero selecciona tu bando.';
@@ -34258,6 +34677,10 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
     safeSetGateState({team:nextTeam, role:(excsMode === 'participant' && teamChanged) ? '' : gateState.role}); setError(''); updateGateUI();
   }));
   if(excsWhiteValidate) excsWhiteValidate.addEventListener('click', ()=>{ __enterExcsWhiteFromBrief(); });
+  if(excsWhiteObserve) excsWhiteObserve.addEventListener('click', ()=>{
+    if(gateEntryBusy || gateStage !== 'brief' || !isExcsSelection()) return;
+    __completeExcsEntry(false,false,true);
+  });
   if(excsWhiteCancel) excsWhiteCancel.addEventListener('click', ()=>{
     if(gateEntryBusy) return;
     __clearExcsWhiteAccess();
