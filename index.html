@@ -2,11 +2,11 @@
 <!-- SETCA v43.1: fix acceso instructor sala normal -->
 <!-- ESTE SIMULADOR SE ENCUENTRA EN FASE DE PRUEBA - PUEDEN OCURRIR ERRORES DURANTE EL FUNCIONAMIENTO 2.5.2 040326 -->
 <!-- Versión visible: 40.1 → 40.2 → … → 40.9 → 41 → 41.1 → … -->
-<html lang="es" data-setca-version="42.5">
+<html lang="es" data-setca-version="42.7">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>SETCA 42.5</title>
+<title>SETCA 42.7</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
@@ -2664,7 +2664,9 @@ let __setcaLastAppliedRemoteTs = 0;
             }
             if(excs && q && !white && window.__SETCA_isOwnTeam(q)){
               const id=String(q.id),local=previousGtc.find(x=>String(x.id)===id);
-              const pending=__setcaExcsDiff(local,__setcaExcsGtcBaseline.get(id),__SETCA_EXCS_GTC_FIELDS);
+              const canEdit=!!window.__SETCA_canEditAssetCapabilities?.(window.__SETCA_entityTeam(q));
+              const editableFields=canEdit?__SETCA_EXCS_GTC_FIELDS:__SETCA_EXCS_GTC_FIELDS.filter(key=>!__SETCA_EXCS_GTC_CAPABILITY_FIELDS.has(key));
+              const pending=__setcaExcsDiff(local,__setcaExcsGtcBaseline.get(id),editableFields);
               __setcaExcsGtcBaseline.set(id,JSON.parse(JSON.stringify(q)));
               Object.assign(q,pending);
             }
@@ -27124,7 +27126,7 @@ document.addEventListener('keydown', (ev)=>{
     <div class="setca-gate-head">
       <div>
         <div class="setca-gate-kicker-row"><button type="button" id="setcaGodDot" class="setca-god-dot" aria-label="Abrir ADMINISTRATOR" title="ADMINISTRATOR">A</button><div class="setca-gate-kicker">Acceso inicial obligatorio</div></div>
-        <h2 id="gateHeading">SETCA 42.5</h2>
+        <h2 id="gateHeading">SETCA 42.7</h2>
         <p id="gateDescription" hidden></p>
       </div>
       <div class="setca-gate-badge-wrap"><div id="setcaGateRoomBadge" class="setca-gate-badge">SIN SALA</div></div>
@@ -31956,6 +31958,51 @@ function gtcCommitUniqueName(u, desired){
   if(clean && !duplicate) return clean;
   return gtcNextAvailableName(gtcCanonicalNamePrefix(u), peers, u);
 }
+function __SETCA_canRenameGtc(u){
+  return !!u && window.__SETCA_isOwnTeam(u) && !window.__SETCA_isObserverReadOnly?.() &&
+    (__gtcCanUseAssets() || !!window.__SETCA_isExcsWhiteController?.());
+}
+async function __SETCA_commitGtcName(u, desired){
+  const live=(st.gtc||[]).find(item=>String(item.id)===String(u?.id));
+  if(!__SETCA_canRenameGtc(live)) return false;
+  const name=gtcCommitUniqueName(live,String(desired||'').trim()||gtcGetDisplayName(live));
+  if(name===live.name){__SETCA_refreshGtcQuickIdentity(live);return true;}
+  live.name=name;repaintGTC();__SETCA_refreshGtcQuickIdentity(live);
+  try{
+    if(window.__SETCA_isLocalOnlyMode?.() || !window.__SETCA_publishGtcName){gtcPersist('flush');return true;}
+    return await window.__SETCA_publishGtcName(live,name);
+  }catch(error){console.warn('SETCA: no se pudo confirmar el nombre del asset',error);return false;}
+  finally{__SETCA_refreshGtcQuickIdentity((st.gtc||[]).find(item=>String(item.id)===String(live.id)));}
+}
+const __SETCA_GTC_CONFIG_CONTROLS=Object.freeze([
+  {key:'covR',label:'RADAR DETECCIÓN',number:'gtcCovRNum',range:'gtcCovR',kind:'radius'},
+  {key:'covH',label:'TECHO DETECCIÓN',number:'gtcCovHNum',range:'gtcCovH',kind:'height'},
+  {key:'covOpacity',label:'OPACIDAD',number:'gtcQuickOpacityNum',range:'gtcQuickOpacity',kind:'opacity'},
+  {key:'misR',label:'ALCANCE FUEGO',number:'gtcQuickMisR',range:'gtcQuickMisRRange',kind:'radius',fire:true},
+  {key:'misH',label:'TECHO FUEGO',number:'gtcQuickMisH',range:'gtcQuickMisHRange',kind:'height',fire:true}
+]);
+function __SETCA_canConfigureGtc(u){
+  if(!__SETCA_canRenameGtc(u))return false;
+  const access=window.__setcaAccess||{};
+  return String(access.room||'').toLowerCase()!=='excs' || access.planning || access.freeplay ||
+    !!window.__SETCA_canEditAssetCapabilities?.(window.__SETCA_entityTeam(u));
+}
+function __SETCA_gtcConfigDisplay(spec,value){
+  return spec.kind==='opacity'?Number(value)*100:spec.kind==='radius'?gtcRadToDisp(Number(value)||0):gtcAltToDisp(Number(value)||0);
+}
+function __SETCA_gtcConfigBounds(spec){
+  return spec.kind==='opacity'?{min:0,max:80,step:1}:spec.kind==='radius'?{...gtcRadDispRange(),min:0}:{...gtcAltDispRange(),min:0};
+}
+function __SETCA_setGtcConfigValue(u,key,value,kind='soft'){
+  const live=(st.gtc||[]).find(row=>String(row.id)===String(u?.id)),spec=__SETCA_GTC_CONFIG_CONTROLS.find(row=>row.key===key);
+  if(!spec||!__SETCA_canConfigureGtc(live)||(spec.fire&&!__gtcCanLaunch(live)))return null;
+  const bounds=__SETCA_gtcConfigBounds(spec),n=Number(value);
+  if(!Number.isFinite(n))return null;
+  const display=Math.max(0,Math.min(bounds.max,n));
+  live[key]=spec.kind==='opacity'?display/100:spec.kind==='radius'?gtcRadFromDisp(display):gtcAltFromDisp(display);
+  if(key==='covR'||key==='covH')gtcRefreshIndicators();
+  gtcPersist(kind);return display;
+}
 
 function setcaCreateMissileValidationSlot(u){
   const slot = document.createElement('div');
@@ -32038,7 +32085,7 @@ function repaintGTC(){
     inp.className = 'ghost focusable gtcNameInput';
     inp.type = 'text';
     inp.maxLength = 80;
-    const canEditName = canManageAssets || (canUseAssets && window.__SETCA_isOwnTeam(u) && ['odt','samallocator'].includes(String(window.__setcaAccess?.role||'').toLowerCase()));
+    const canEditName = __SETCA_canRenameGtc(u);
     inp.value = gtcGetDisplayName(u);
     inp.title = canEditName ? 'Nombre compartido en ODT, SAM y ASSETS · confirmar con Enter o al salir' : 'Nombre compartido del asset';
     inp.readOnly = !canEditName;
@@ -32050,13 +32097,7 @@ function repaintGTC(){
     }
     inp.addEventListener('change', ()=>{
       if(!canEditName) return;
-      const fallback = u.presetKey ? gtcNextNameForPreset(u) : (canLaunch ? `LANZA${idx+1}` : `RADAR${idx+1}`);
-      inp.value = String(inp.value || '').trim() || String(u.name || fallback);
-      const live=(st.gtc||[]).find(item=>String(item.id)===String(u.id));
-      if(!live || !window.__SETCA_isOwnTeam(live)) return;
-      live.name = gtcCommitUniqueName(live, inp.value); inp.value = live.name; repaintGTC();
-      if(window.__SETCA_publishGtcName) Promise.resolve(window.__SETCA_publishGtcName(live,live.name)).catch(error=>console.warn('SETCA: no se pudo confirmar el nombre del asset',error));
-      else gtcPersist('flush');
+      __SETCA_commitGtcName(u,inp.value);
     });
     inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();e.stopPropagation();inp.blur();}});
     const nameField = document.createElement('label');
@@ -32216,15 +32257,12 @@ function repaintGTC(){
     cO.rng.min = 0; cO.rng.max = 80; cO.rng.step = 1;
     cO.num.value = String(Math.round(Math.max(0, Math.min(0.8, Number.isFinite(+u.covOpacity) ? +u.covOpacity : 0.18)) * 100));
     cO.rng.value = cO.num.value;
-    const setCovRFromDisp = (v)=>{ const n = parseFloat(v); if(!(n > 0)){ u.covR = 0; return; } const cl = Math.max(1, Math.min(rRange.max, n)); u.covR = (typeof gtcRadFromDisp === 'function') ? gtcRadFromDisp(cl) : cl; };
-    const setCovHFromDisp = (v)=>{ const n = parseFloat(v); if(!(n > 0)){ u.covH = 0; return; } const cl = Math.max(0, Math.min(hRange.max, n)); u.covH = (typeof gtcAltFromDisp === 'function') ? gtcAltFromDisp(cl) : cl; };
-    const setMisRFromDisp = (v)=>{ const n = parseFloat(v); if(!(n > 0)){ u.misR = 0; return; } const cl = Math.max(1, Math.min(rRange.max, n)); u.misR = (typeof gtcRadFromDisp === 'function') ? gtcRadFromDisp(cl) : cl; };
-    const setMisHFromDisp = (v)=>{ const n = parseFloat(v); if(!(n > 0)){ u.misH = 0; return; } const cl = Math.max(0, Math.min(hRange.max, n)); u.misH = (typeof gtcAltFromDisp === 'function') ? gtcAltFromDisp(cl) : cl; };
-    const syncCovR = (v)=>{ const raw = Math.max(0, parseFloat(v) || 0); cR.num.value = String(raw); cR.rng.value = String(raw); setCovRFromDisp(raw); try{ if(typeof gtcRefreshIndicators === 'function') gtcRefreshIndicators(); }catch(_){ } gtcPersist('soft'); };
-    const syncCovH = (v)=>{ const raw = Math.max(0, parseFloat(v) || 0); cH.num.value = String(raw); cH.rng.value = String(raw); setCovHFromDisp(raw); try{ if(typeof gtcRefreshIndicators === 'function') gtcRefreshIndicators(); }catch(_){ } gtcPersist('soft'); };
-    const syncCovO = (v)=>{ const raw = Math.max(0, Math.min(80, parseFloat(v) || 0)); cO.num.value = String(raw); cO.rng.value = String(raw); u.covOpacity = raw/100; try{ if(typeof repaintAll === 'function') repaintAll(); }catch(_){ } gtcPersist('soft'); };
-    const syncMisR = (v)=>{ const raw = Math.max(0, parseFloat(v) || 0); mR.num.value = String(raw); mR.rng.value = String(raw); setMisRFromDisp(raw); gtcPersist('soft'); };
-    const syncMisH = (v)=>{ const raw = Math.max(0, parseFloat(v) || 0); mH.num.value = String(raw); mH.rng.value = String(raw); setMisHFromDisp(raw); gtcPersist('soft'); };
+    const syncControl=(ctrl,key,value)=>{
+      const raw=__SETCA_setGtcConfigValue(u,key,value);
+      if(raw!==null){ctrl.num.value=String(raw);ctrl.rng.value=String(raw);}
+    };
+    const syncCovR=v=>syncControl(cR,'covR',v),syncCovH=v=>syncControl(cH,'covH',v),syncCovO=v=>syncControl(cO,'covOpacity',v);
+    const syncMisR=v=>syncControl(mR,'misR',v),syncMisH=v=>syncControl(mH,'misH',v);
     cR.num.addEventListener('input', ()=>syncCovR(cR.num.value));
     cR.rng.addEventListener('input', ()=>syncCovR(cR.rng.value));
     cR.num.addEventListener('change', ()=>gtcPersist('flush'));
@@ -32421,15 +32459,18 @@ function __SETCA_commitGtcPosition(u){
   repaintGTC();
   if(gtcCtxTargetId===u.id) __SETCA_fillGtcQuick(u);
 }
+function __SETCA_refreshGtcQuickIdentity(u){
+  if(!gtcCtxMenu || !u || String(gtcCtxTargetId)!==String(u.id))return;
+  const input=gtcCtxMenu.querySelector('#gtcQuickName');
+  if(input){if(document.activeElement!==input)input.value=gtcGetDisplayName(u);input.disabled=!__SETCA_canRenameGtc(u);}
+  gtcCtxMenu.querySelector('#setcaGtcCtxHdr').textContent=gtcGetDisplayName(u)+(__gtcCanLaunch(u)?' · MISIL':' · RADAR');
+}
 function __SETCA_fillGtcQuick(u){
   if(!gtcCtxMenu||!u)return;const c=__SETCA_gtcCoordinates(u);
+  __SETCA_refreshGtcQuickIdentity(u);
   gtcCtxMenu.querySelector('#gtcQuickLat').value=c.lat;gtcCtxMenu.querySelector('#gtcQuickLon').value=c.lon;
   gtcFillPlaneSelect(gtcCtxMenu.querySelector('#gtcQuickTarget'),u.trackPlaneId);
-  const canEdit=!!window.__SETCA_canEditAssetCapabilities?.(window.__SETCA_entityTeam(u));
-  for(const id of ['gtcCovR','gtcCovH','gtcCovRNum','gtcCovHNum'])gtcCtxMenu.querySelector('#'+id).disabled=!canEdit;
-  for(const [id,key] of [['gtcQuickMisR','misR'],['gtcQuickMisH','misH']]){
-    const input=gtcCtxMenu.querySelector('#'+id);input.value=Number(u[key])||0;input.disabled=!canEdit||!__gtcCanLaunch(u);
-  }
+  updateGtcMenuValues(u);
   const del=gtcCtxMenu.querySelector('[data-act="del"]');if(del)del.hidden=!__gtcCanManageAssets();
   __SETCA_refreshGtcQuickStatus();
 }
@@ -32437,6 +32478,7 @@ let gtcQuickWaitTimer=0;
 function __SETCA_refreshGtcQuickStatus(){
   clearTimeout(gtcQuickWaitTimer);gtcQuickWaitTimer=0;
   if(!gtcCtxMenu||gtcCtxMenu.style.display==='none')return;const u=gtcFindById(gtcCtxTargetId);if(!u)return;
+  __SETCA_refreshGtcQuickIdentity(u);
   const button=gtcCtxMenu.querySelector('[data-act="launch"]'),status=gtcCtxMenu.querySelector('#gtcQuickStatus');
   const policy=__gtcCanLaunch(u)?__setcaNormalizeLauncherPolicy(u):null;
   const target=(window.__SETCA_getGtcPlaneSource?.()||st.planes||[]).find(p=>String(p.id)===String(u.trackPlaneId)&&!p._hit);
@@ -32468,6 +32510,12 @@ function ensureGtcMenu(){
       }
       #setcaGtcCtx .quickGrid{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:6px 0;}
       #setcaGtcCtx .quickGrid label{font-size:9px;color:#afc1ca;}
+      #setcaGtcCtx .quickName{display:block;font-size:9px;color:#afc1ca;margin:6px 0;}
+      #setcaGtcCtx .quickConfigGrid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;margin:8px 0;}
+      #setcaGtcCtx .quickConfigBlock{display:flex;flex-direction:column;gap:4px;min-width:0;padding:5px;border:1px solid #28434e;border-radius:6px;font-size:8px;color:#bdd6e1;background:#0b1920;}
+      #setcaGtcCtx .quickConfigValue{display:flex;align-items:center;gap:4px;}
+      #setcaGtcCtx .quickConfigValue input{padding:3px;min-width:0;font-size:10px;}
+      #setcaGtcCtx .quickConfigValue span{flex-shrink:0;}
       #setcaGtcCtx input:not([type="range"]),#setcaGtcCtx select{box-sizing:border-box;width:100%;min-width:0;background:#101d25;color:#eef8ff;border:1px solid #345360;border-radius:4px;padding:6px;font:11px monospace;}
       #setcaGtcCtx #gtcQuickStatus{font:10px monospace;color:#facc15;margin:5px 0;}
       #setcaGtcCtx [data-act="launch"]{text-align:center;background:#8b2525;font-weight:900;}
@@ -32539,29 +32587,20 @@ function ensureGtcMenu(){
         <div id="setcaGtcCtxHdr" class="htext">LANZA · COBERTURA</div>
         <button type="button" class="xbtn" data-act="close" title="Cerrar">✕</button>
       </div>
+      <label class="quickName">NOMBRE DE LA PIEZA<input id="gtcQuickName" type="text" maxlength="80" autocomplete="off" title="Confirma con Enter o al salir del campo"></label>
       <div class="quickGrid"><label>LATITUD GMS<input id="gtcQuickLat" placeholder="12°01′20″S"></label><label>LONGITUD GMS<input id="gtcQuickLon" placeholder="77°06′50″W"></label></div>
       <div class="row"><button type="button" class="btn" data-act="coords">APLICAR POSICIÓN</button><button type="button" class="btn" data-act="settings">⚙ CONFIGURAR</button></div>
       <select id="gtcQuickTarget" aria-label="Objetivo GTC"></select>
       <div id="gtcQuickStatus" role="status"></div>
       <button type="button" class="btn" data-act="launch">LAUNCH</button>
-      <div id="gtcQuickSettings" hidden>
-      <div class="quickGrid"><label>ALCANCE MISIL · NM<input id="gtcQuickMisR" type="number" min="0" max="1000"></label><label>TECHO MISIL · FT<input id="gtcQuickMisH" type="number" min="0" max="200000" step="100"></label></div>
-      <div class="sub">Modifica radio de alcance y altura de detección (tubo)</div>
-
-      <div class="lbl"><span>Radio</span><span id="gtcCovRVal">—</span></div>
-      <div class="field">
-        <input id="gtcCovRNum" type="number" />
-        <span class="unit" id="gtcCovRUnit">NM</span>
+      <div id="gtcQuickSettings" class="quickConfigGrid">
+        <label class="quickConfigBlock" data-config-key="covR"><span>RADAR DETECCIÓN</span><span class="quickConfigValue"><input id="gtcCovRNum" type="number" aria-label="RADAR DETECCIÓN"><span data-config-unit="covR"></span></span><input id="gtcCovR" type="range" aria-label="RADAR DETECCIÓN deslizante"></label>
+        <label class="quickConfigBlock" data-config-key="covH"><span>TECHO DETECCIÓN</span><span class="quickConfigValue"><input id="gtcCovHNum" type="number" aria-label="TECHO DETECCIÓN"><span data-config-unit="covH"></span></span><input id="gtcCovH" type="range" aria-label="TECHO DETECCIÓN deslizante"></label>
+        <label class="quickConfigBlock" data-config-key="covOpacity"><span>OPACIDAD</span><span class="quickConfigValue"><input id="gtcQuickOpacityNum" type="number" aria-label="OPACIDAD"><span data-config-unit="covOpacity"></span></span><input id="gtcQuickOpacity" type="range" aria-label="OPACIDAD deslizante"></label>
+        <label class="quickConfigBlock" data-config-key="misR"><span>ALCANCE FUEGO</span><span class="quickConfigValue"><input id="gtcQuickMisR" type="number" aria-label="ALCANCE FUEGO"><span data-config-unit="misR"></span></span><input id="gtcQuickMisRRange" type="range" aria-label="ALCANCE FUEGO deslizante"></label>
+        <label class="quickConfigBlock" data-config-key="misH"><span>TECHO FUEGO</span><span class="quickConfigValue"><input id="gtcQuickMisH" type="number" aria-label="TECHO FUEGO"><span data-config-unit="misH"></span></span><input id="gtcQuickMisHRange" type="range" aria-label="TECHO FUEGO deslizante"></label>
       </div>
-      <input id="gtcCovR" type="range" />
-
-      <div class="lbl"><span>Altura</span><span id="gtcCovHVal">—</span></div>
-      <div class="field">
-        <input id="gtcCovHNum" type="number" />
-        <span class="unit" id="gtcCovHUnit">ft</span>
-      </div>
-      <input id="gtcCovH" type="range" />
-
+      <div id="gtcQuickAdvanced" hidden>
       <canvas id="gtcConeMini" width="220" height="86"></canvas>
       <button type="button" class="btn" data-act="dragR">📏 Ajustar radio en el radar</button>
 
@@ -32572,50 +32611,30 @@ function ensureGtcMenu(){
       </div>
     `;
     document.body.appendChild(gtcCtxMenu);
+    const nameInput=gtcCtxMenu.querySelector('#gtcQuickName');
+    nameInput.addEventListener('change',()=>__SETCA_commitGtcName(gtcFindById(gtcCtxTargetId),nameInput.value));
+    nameInput.addEventListener('keydown',e=>{
+      if(e.key==='Enter'){e.preventDefault();e.stopPropagation();nameInput.blur();}
+      if(e.key==='Escape'){e.preventDefault();e.stopPropagation();nameInput.value=gtcGetDisplayName(gtcFindById(gtcCtxTargetId));nameInput.blur();}
+    });
     gtcCtxMenu.querySelector('#gtcQuickTarget').addEventListener('change',e=>{
       const u=gtcFindById(gtcCtxTargetId);__SETCA_setGtcTrack(u,e.target.value);
     });
-    for(const [id,key] of [['gtcQuickMisR','misR'],['gtcQuickMisH','misH']])gtcCtxMenu.querySelector('#'+id).addEventListener('change',e=>{
-      const u=gtcFindById(gtcCtxTargetId);if(!u||!window.__SETCA_canEditAssetCapabilities?.(window.__SETCA_entityTeam(u)))return;
-      u[key]=Math.max(0,Math.min(key==='misR'?1000:200000,Number(e.target.value)||0));gtcPersist('flush');
-    });
-
-    // no arrastrar el mundo al clicar el menú
+    // Un mismo ajuste alimenta el menú y el panel lateral; confirmar no duplica lógica.
     gtcCtxMenu.addEventListener('mousedown',e=>e.stopPropagation());
-
-    // sliders + inputs (con unidades reales)
-    const rEl = gtcCtxMenu.querySelector('#gtcCovR');
-    const hEl = gtcCtxMenu.querySelector('#gtcCovH');
-    const rNum = gtcCtxMenu.querySelector('#gtcCovRNum');
-    const hNum = gtcCtxMenu.querySelector('#gtcCovHNum');
-
-    const applyR = (vDisp)=>{
-      const u = gtcFindById(gtcCtxTargetId); if(!u) return;
-      const rr = gtcRadDispRange();
-      const vv = Math.max(rr.min, Math.min(rr.max, (parseFloat(vDisp)||rr.min)));
-      u.covR = Math.max(1, gtcRadFromDisp(vv));
-      updateGtcMenuValues(u);
-      try{ repaintAll(); }catch(_){}
-    };
-    const applyH = (vDisp)=>{
-      const u = gtcFindById(gtcCtxTargetId); if(!u) return;
-      const hr = gtcAltDispRange();
-      const vv = Math.max(hr.min, Math.min(hr.max, (parseFloat(vDisp)||hr.min)));
-      u.covH = Math.max(0, gtcAltFromDisp(vv));
-      updateGtcMenuValues(u);
-      try{ repaintAll(); }catch(_){}
-    };
-
-    if(rEl) rEl.addEventListener('input', ()=>applyR(rEl.value), true);
-    if(hEl) hEl.addEventListener('input', ()=>applyH(hEl.value), true);
-
-    if(rNum){
-      rNum.addEventListener('input', ()=>applyR(rNum.value), true);
-      rNum.addEventListener('change', ()=>applyR(rNum.value), true);
-    }
-    if(hNum){
-      hNum.addEventListener('input', ()=>applyH(hNum.value), true);
-      hNum.addEventListener('change', ()=>applyH(hNum.value), true);
+    for(const spec of __SETCA_GTC_CONFIG_CONTROLS){
+      const number=gtcCtxMenu.querySelector('#'+spec.number),range=gtcCtxMenu.querySelector('#'+spec.range);
+      for(const input of [number,range]){
+        input.addEventListener('input',()=>{
+          const raw=__SETCA_setGtcConfigValue(gtcFindById(gtcCtxTargetId),spec.key,input.value);
+          if(raw!==null){number.value=String(raw);range.value=String(raw);}
+        });
+        input.addEventListener('change',()=>{
+          __SETCA_setGtcConfigValue(gtcFindById(gtcCtxTargetId),spec.key,input.value,'flush');
+          repaintGTC();
+        });
+        input.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();e.stopPropagation();input.blur();}});
+      }
     }
 
     // botones
@@ -32629,7 +32648,7 @@ function ensureGtcMenu(){
 
       if(act === 'close'){ hideGtcMenu(); return; }
       if(act==='settings'){
-        const settings=gtcCtxMenu.querySelector('#gtcQuickSettings');settings.hidden=!settings.hidden;
+        const settings=gtcCtxMenu.querySelector('#gtcQuickAdvanced');settings.hidden=!settings.hidden;
         const top=parseFloat(gtcCtxMenu.style.top)||8;gtcCtxMenu.style.top=Math.max(8,Math.min(top,innerHeight-gtcCtxMenu.getBoundingClientRect().height-8))+'px';return;
       }
       if(act==='launch'){gtcLaunchMissile(u);__SETCA_refreshGtcQuickStatus();return;}
@@ -32669,55 +32688,19 @@ function ensureGtcMenu(){
 }
 
 function updateGtcMenuValues(u){
-  const m = ensureGtcMenu();
-  const rEl = m.querySelector('#gtcCovR');
-  const hEl = m.querySelector('#gtcCovH');
-  const rNum = m.querySelector('#gtcCovRNum');
-  const hNum = m.querySelector('#gtcCovHNum');
-  const rUnit = m.querySelector('#gtcCovRUnit');
-  const hUnit = m.querySelector('#gtcCovHUnit');
-  const rV  = m.querySelector('#gtcCovRVal');
-  const hV  = m.querySelector('#gtcCovHVal');
-  const aV  = m.querySelector('#gtcCovAngVal');
-
-  const rNm = (u && isFinite(u.covR)) ? u.covR : 0;
-  const hFt = (u && isFinite(u.covH)) ? u.covH : 0;
-
-  const radU = (window.st && st.metric) ? 'km' : 'NM';
-  const altU = (window.st && st.altUnit === 'm') ? 'm' : 'ft';
-  if(rUnit) rUnit.textContent = radU;
-  if(hUnit) hUnit.textContent = altU;
-
-  const rr = gtcRadDispRange();
-  const hr = gtcAltDispRange();
-
-  const rDisp = gtcRadToDisp(Math.max(0, rNm));
-  const hDisp = gtcAltToDisp(Math.max(0, hFt));
-
-  if(rEl){
-    rEl.min = rr.min; rEl.max = rr.max; rEl.step = rr.step;
-    rEl.value = String(Math.max(rr.min, Math.min(rr.max, rDisp || rr.min)));
+  const menu=ensureGtcMenu(),editable=__SETCA_canConfigureGtc(u);
+  for(const spec of __SETCA_GTC_CONFIG_CONTROLS){
+    const number=menu.querySelector('#'+spec.number),range=menu.querySelector('#'+spec.range),bounds=__SETCA_gtcConfigBounds(spec);
+    const value=Math.max(0,Math.min(bounds.max,__SETCA_gtcConfigDisplay(spec,u[spec.key])||0));
+    menu.querySelector('[data-config-key="'+spec.key+'"]').hidden=!!spec.fire&&!__gtcCanLaunch(u);
+    menu.querySelector('[data-config-unit="'+spec.key+'"]').textContent=spec.kind==='opacity'?'%':spec.kind==='radius'?(st.metric?'KM':'NM'):(st.altUnit==='m'?'M':'FT');
+    for(const input of [number,range]){
+      input.min=bounds.min;input.max=bounds.max;input.step=bounds.step;
+      if(document.activeElement!==input)input.value=String(Math.round(value));
+      input.disabled=!editable||(spec.fire&&!__gtcCanLaunch(u));
+    }
   }
-  if(hEl){
-    hEl.min = hr.min; hEl.max = hr.max; hEl.step = hr.step;
-    hEl.value = String(Math.max(hr.min, Math.min(hr.max, hDisp || hr.min)));
-  }
-  if(rNum){
-    rNum.min = rr.min; rNum.max = rr.max; rNum.step = rr.step;
-    rNum.value = String(Math.round(Math.max(rr.min, Math.min(rr.max, rDisp || rr.min))));
-  }
-  if(hNum){
-    hNum.min = hr.min; hNum.max = hr.max; hNum.step = hr.step;
-    hNum.value = String(Math.round(Math.max(hr.min, Math.min(hr.max, hDisp || hr.min))));
-  }
-
-  if(rV) rV.textContent = rNm > 0 ? gtcFmtRadius(rNm) : '—';
-  if(hV) hV.textContent = hFt > 0 ? gtcFmtHeight(hFt) : '—';
-
-  const ang = gtcConeAngleDeg(rNm, hFt);
-  if(aV) aV.textContent = (rNm>0 && hFt>0) ? `${ang.toFixed(1)}°` : '—';
-
-  try{ drawGtcMiniCone(u); }catch(_){}
+  try{drawGtcMiniCone(u);}catch(_){}
 }
 
 function hideGtcMenu(){
@@ -32732,16 +32715,13 @@ function showGtcMenu(clientX, clientY, u){
   const m = ensureGtcMenu();
   gtcCtxTargetId = u.id;
 
-  // Abrir menú crea cobertura por defecto si no existe
-  if(!(isFinite(u.covR) && u.covR > 0)){
+  // Conservar el cero cuando el usuario ha desactivado una cobertura.
+  if(!Number.isFinite(Number(u.covR)) || Number(u.covR)<0){
     u.covR = 20;      // NM
-    u.covH = 30000;   // ft
   }
+  if(!Number.isFinite(Number(u.covH)) || Number(u.covH)<0)u.covH=30000;
   updateGtcMenuValues(u);
-  m.querySelector('#gtcQuickSettings').hidden=true;__SETCA_fillGtcQuick(u);
-
-  const hdr = m.querySelector('#setcaGtcCtxHdr');
-  if(hdr) hdr.textContent = (u.name || 'LANZA') + (__gtcCanLaunch(u)?' · MISIL':' · RADAR');
+  m.querySelector('#gtcQuickAdvanced').hidden=true;__SETCA_fillGtcQuick(u);
 
   const pad = 8;
   m.style.display = 'block';
