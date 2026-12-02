@@ -2,11 +2,11 @@
 <!-- SETCA v43.1: fix acceso instructor sala normal -->
 <!-- ESTE SIMULADOR SE ENCUENTRA EN FASE DE PRUEBA - PUEDEN OCURRIR ERRORES DURANTE EL FUNCIONAMIENTO 2.5.2 040326 -->
 <!-- Versión visible: 40.1 → 40.2 → … → 40.9 → 41 → 41.1 → … -->
-<html lang="es" data-setca-version="41.6">
+<html lang="es" data-setca-version="41.7">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>SETCA 41.6</title>
+<title>SETCA 41.7</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
@@ -17117,11 +17117,29 @@ function __SETCA_recordGroundLaunch(m){
 window.__SETCA_recordGroundLaunch=__SETCA_recordGroundLaunch;
 function __SETCA_drawRevealedGround(){
   const team=window.__SETCA_getCurrentTeam(),map=window.__SETCA_groundReveals||{};
-  const rows=team==='white' ? [...Object.values(map.blue||{}),...Object.values(map.red||{})] : Object.values(map[team]||{});
+  let rows=team==='white' ? [...Object.values(map.blue||{}),...Object.values(map.red||{})] : Object.values(map[team]||{});
+  const excs=__SETCA_isExcsWeaponExercise();
+  if(excs){
+    const markers=new Map(rows.filter(row=>!window.__SETCA_isCurrentGroundReveal||window.__SETCA_isCurrentGroundReveal(row)).map(row=>[String(row.id),{...row,armed:true}]));
+    for(const row of window.__SETCA_groundIrradiationMarkers||[]){
+      if(row.observerTeam!==team) continue;
+      const source=(st.gtc||[]).find(u=>String(u.id)===String(row.id));
+      if(!source||source._hit||source.enabled===false||source.active===false||source.radarOn===false) continue;
+      markers.set(String(row.id),{...markers.get(String(row.id)),...row});
+    }
+    rows=Array.from(markers.values());
+  }
   for(const row of rows){
     if(window.__SETCA_isCurrentGroundReveal && !window.__SETCA_isCurrentGroundReveal(row)) continue;
     if(!Number.isFinite(Number(row.x)) || !Number.isFinite(Number(row.y))) continue;
     const p=toScreen(Number(row.x)||0,Number(row.y)||0);
+    if(excs){
+      ctx.save();ctx.setLineDash([]);ctx.lineWidth=1.5;ctx.strokeStyle='#facc15';ctx.fillStyle='#28240d';
+      ctx.beginPath();ctx.moveTo(p.x,p.y-9);ctx.lineTo(p.x+8,p.y+6);ctx.lineTo(p.x-8,p.y+6);ctx.closePath();ctx.fill();ctx.stroke();
+      if(row.armed){ctx.fillStyle='#ef4444';ctx.beginPath();ctx.arc(p.x,p.y+1,2.5,0,Math.PI*2);ctx.fill();}
+      if(row.launchedAt){ctx.fillStyle='#facc15';ctx.font='11px monospace';ctx.fillText('G · '+String(row.name||row.id),p.x+11,p.y-7);}
+      ctx.restore();continue;
+    }
     ctx.save();ctx.strokeStyle='#ff6655';ctx.fillStyle='#ff9988';ctx.lineWidth=1.5;
     ctx.strokeRect(p.x-6,p.y-6,12,12);ctx.font='11px monospace';
     ctx.fillText('G · '+String(row.name||row.id),p.x+10,p.y-7);ctx.restore();
@@ -20938,6 +20956,7 @@ function __SETCA_collectRadarWarnings(){
     return (perspective.team==='blue'||perspective.team==='red')?unitTeam===perspective.team:window.__SETCA_canSeeOwnedEntity(u);
   });
   const monitoredTargets=monitoredPlanes.concat(monitoredGround);
+  const groundMarkers=new Map();
   const targetGroups=new Map();
   const ensureGroup=(target)=>{
     const key=String(target&&target.id||target&&target.name||'PLATFORM');
@@ -20957,6 +20976,11 @@ function __SETCA_collectRadarWarnings(){
     const group=ensureGroup(target);
     const bearing=__SETCA_warningBearing(target,sensor);
     const relation=__SETCA_radarWarningRelation(target,sensor);
+    if(kind==='radar' && __SETCA_isExcsWeaponExercise() && relation==='UNKNOWN' &&
+       ['blue','red'].includes(window.__SETCA_entityTeam(target)) && ['blue','red'].includes(window.__SETCA_entityTeam(sensor))){
+      groundMarkers.set(String(sensor.id),{id:String(sensor.id),team:window.__SETCA_entityTeam(sensor),observerTeam:perspective.team,
+        x:Number(sensor.x),y:Number(sensor.y),armed:!!(sensor.canLaunch||String(sensor.kind||'').toLowerCase()==='launcher'||Number(sensor.misR)>0)});
+    }
     const lockState=__SETCA_radarWarningLockState(sensor,target);
     const ratio=Number.isFinite(+distance)&&Number.isFinite(+maxRange)&&+maxRange>0?Math.max(0,Math.min(1,1-(+distance/+maxRange))):0.2;
     const signalLevel=Math.max(1,Math.min(5,Math.ceil(ratio*5)));
@@ -21052,6 +21076,7 @@ function __SETCA_collectRadarWarnings(){
       blinkMs:group.blinkMs,signalLevel:group.signalLevel,sort:group.sort
     });
   });
+  window.__SETCA_groundIrradiationMarkers=Array.from(groundMarkers.values());
   return warnings.sort((a,b)=>a.sort-b.sort||a.aircraft.localeCompare(b.aircraft)||a.id.localeCompare(b.id)).slice(0,48);
 }
 let __SETCA_threatAudioContext=null;
@@ -27002,7 +27027,7 @@ document.addEventListener('keydown', (ev)=>{
     <div class="setca-gate-head">
       <div>
         <div class="setca-gate-kicker-row"><button type="button" id="setcaGodDot" class="setca-god-dot" aria-label="Abrir ADMINISTRATOR" title="ADMINISTRATOR">A</button><div class="setca-gate-kicker">Acceso inicial obligatorio</div></div>
-        <h2 id="gateHeading">SETCA 41.6</h2>
+        <h2 id="gateHeading">SETCA 41.7</h2>
         <p id="gateDescription" hidden></p>
       </div>
       <div class="setca-gate-badge-wrap"><div id="setcaGateRoomBadge" class="setca-gate-badge">SIN SALA</div></div>
@@ -33707,6 +33732,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
     lobbyActions.hidden = inBrief;
     entryBrief.hidden = !inBrief;
     briefActions.hidden = !inBrief;
+    gate.dataset.excsBrief = String(excs);
     gate.setAttribute('aria-busy', String(gateEntryBusy));
     const exitButton = document.getElementById('setcaGateExitX');
     if(exitButton) exitButton.disabled = gateEntryBusy;
@@ -33762,6 +33788,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
     goBtn.hidden = !!whiteExcs;
     goBtn.disabled = !inBrief || !ready || gateEntryBusy;
     goBtn.textContent = gateEntryBusy ? 'PROCESANDO…' : (excs && !whiteExcs ? (excsAwaitingStart ? 'ABRIENDO MAPA…' : 'CONFIRMAR PUESTO') : 'GO');
+    briefBackBtn.hidden = excs;
     briefBackBtn.disabled = gateEntryBusy;
 
     setStepState(stepEls.callsign, callsignReady ? 'done' : 'active');
@@ -34977,6 +35004,17 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
     setError('');
   }
   window.__SETCA_openAccessGate = openGate;
+  window.__SETCA_closeExcsBriefing = function(){
+    if(!gate.classList.contains('open') || gateStage!=='brief' || !isExcsSelection()) return false;
+    if(gateEntryBusy) return true;
+    const access=window.__setcaAccess||{};
+    if(String(access.room||'').toLowerCase()===EXCS_ROOM_ID && (isValidWhiteAccess(access)||validAccessRole(access.role))){
+      __stopExcsBriefListeners(false);
+      gate.classList.remove('open');gate.setAttribute('aria-hidden','true');
+      body.classList.remove('setca-access-locked');editMode=false;setError('');
+    }else returnToEntryLobby();
+    return true;
+  };
 
   roleSelect.addEventListener('change', ()=>{ safeSetGateState({ role: roleSelect.value || '' }); setError(''); updateGateUI(); });
   teamSelect.addEventListener('change', ()=>{ safeSetGateState({team:teamSelect.value}); setError(''); updateGateUI(); });
@@ -39035,6 +39073,7 @@ import { getDatabase, ref, get, set } from "https://www.gstatic.com/firebasejs/1
       btn.__setcaV438Bound = true;
       btn.addEventListener('click', function(e){
         e.preventDefault(); e.stopPropagation();
+        if(window.__SETCA_closeExcsBriefing && window.__SETCA_closeExcsBriefing()) return;
         try{ sessionStorage.removeItem('setca_access_gate_v3'); sessionStorage.removeItem('setca_access_gate_v2'); }catch(_){ }
         try{ window.close(); }catch(_){ }
         setTimeout(function(){
@@ -39060,6 +39099,9 @@ import { getDatabase, ref, get, set } from "https://www.gstatic.com/firebasejs/1
         }, 160);
       }, true);
     }
+    const excsBrief=gate.dataset.excsBrief==='true';
+    btn.setAttribute('aria-label',excsBrief?'Cerrar briefing EXCS':'Salir del simulador');
+    btn.title=excsBrief?'Cerrar briefing y volver al mapa':'Salir sin iniciar';
   }
 
   function drawTacticalBackground(c, cssW, cssH){
