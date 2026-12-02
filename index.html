@@ -2,11 +2,11 @@
 <!-- SETCA v43.1: fix acceso instructor sala normal -->
 <!-- ESTE SIMULADOR SE ENCUENTRA EN FASE DE PRUEBA - PUEDEN OCURRIR ERRORES DURANTE EL FUNCIONAMIENTO 2.5.2 040326 -->
 <!-- Versión visible: 40.1 → 40.2 → … → 40.9 → 41 → 41.1 → … -->
-<html lang="es" data-setca-version="41">
+<html lang="es" data-setca-version="41.3">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>SETCA 41</title>
+<title>SETCA 41.3</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
@@ -19,6 +19,9 @@
     white:Object.freeze({id:'white', label:'WHITE TEAM', playable:false})
   });
   function normalizeTeam(value, fallback=''){
+    // El estado de vuelo ya usa estos valores canónicos; evitar expresiones
+    // regulares repetidas en cada símbolo, sensor y prueba de visibilidad.
+    if(value==='blue' || value==='red' || value==='white') return value;
     const key = String(value || '').trim().toLowerCase().replace(/^team[ _-]+/, '').replace(/[ _-]+team$/, '');
     const id = ({azul:'blue', rojo:'red', blanco:'white', neutral:'white'})[key] || key;
     return Object.prototype.hasOwnProperty.call(TEAMS, id) ? id : fallback;
@@ -281,6 +284,7 @@
   const gtcValidationRef = ref(db, `rooms/${ROOM_ID}/gtcValidation`);
   const gtcRuntimeRef = ref(db, `rooms/${ROOM_ID}/gtcRuntime`);
   const gtcLaunchesRef = ref(db, `rooms/${ROOM_ID}/gtcLaunches`);
+  const aircraftLaunchesRef = ref(db, `rooms/${ROOM_ID}/aircraftLaunches`);
   const gtcOutcomesRef = ref(db, `rooms/${ROOM_ID}/gtcOutcomes`);
   const aircraftAddsRef = ref(db, `rooms/${ROOM_ID}/aircraftAdds`);
   const __setcaGtcClientId = 'gtc_client_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 9);
@@ -493,6 +497,11 @@
     setTimeout(task, 24);
   }
 
+  // Los eventos de juego no esperan un hueco de requestIdleCallback.
+  // Cada lote conserva su límite de trabajo y cede el hilo entre lotes.
+  function __SETCA_scheduleRealtimeTask(task){
+    if(typeof task==='function') setTimeout(task,0);
+  }
   function __SETCA_scheduleGtcOutcomeRefresh(result){
     if(String(result || '').toLowerCase() === 'hit') __setcaGtcRefreshHit = true;
     if(__setcaGtcRefreshTimer) return;
@@ -630,19 +639,19 @@
   }
 
   function __SETCA_isSharedMissile(missile){
-    return !!missile && !__SETCA_isLocalGtcMissile(missile);
+    return !!missile && !__SETCA_isLocalGtcMissile(missile) && missile.globalAirLaunch!==true;
   }
   try{ window.__SETCA_isLocalGtcMissile = __SETCA_isLocalGtcMissile; }catch(_){ }
   try{ window.__SETCA_isSharedMissile = __SETCA_isSharedMissile; }catch(_){ }
 
   const __SETCA_GTC_LAUNCH_FIELDS = Object.freeze([
     'id','team','name','launcher','launcherType','launcherName','targetName','tgt',
-    'tx','ty','x','y','alt','spd','drift','travKM','rangeKM','maxAltFt',
+    'tx','ty','x','y','launchX','launchY','targetTeam','alt','spd','drift','travKM','rangeKM','maxAltFt',
     'launchedAt','launcherShotNumber','launcherRemainingShots','status',
     'flightTimeSec','lifeMs','expiresAt','initialSpdKmh','maxSpdKmh','minSpdKmh',
     'boostSec','dragCoefficient','dragLossKmh','turnRateDegSec','targetSpdKmh','targetLeadSec',
     'courseDeg','validationStatus','validationCompletedPhases','validationBy',
-    'validationTargetId','validationAssetId'
+    'validationTargetId','validationAssetId','tgtType','weaponLockAt','weaponLockTargetId','globalAirLaunch','launcherRemainingPayload'
   ]);
   const __setcaAppliedGtcLaunchIds = new Set();
   const __setcaPendingGtcLaunches = new Map();
@@ -650,6 +659,13 @@
 
   function __SETCA_serverNow(){
     return Date.now() + (Number(__setcaServerTimeOffsetMs) || 0);
+  }
+  function __SETCA_isStaleMissileEvent(event){
+    const resetAt=Number(window.__SETCA_sceneResetAt)||0;
+    if(!resetAt)return false;
+    // El identificador de reinicio no depende del reloj de cada participante.
+    if(Object.prototype.hasOwnProperty.call(event,'sceneResetAt'))return Number(event.sceneResetAt)!==resetAt;
+    return Number(event.serverAt||event.authoritativeAt||event.publishedAt||event.ts||event.missile?.launchedAt||0)<resetAt;
   }
 
   function __SETCA_hasCompletedGtcMissile(missileId){
@@ -694,6 +710,7 @@
   function __SETCA_applyGlobalGtcLaunch(event){
     try{
       if(!event || !event.missile || typeof event.missile !== 'object') return false;
+      if(__SETCA_isStaleMissileEvent(event))return false;
       if(!window.st){
         setTimeout(()=>__SETCA_applyGlobalGtcLaunch(event), 250);
         return false;
@@ -723,11 +740,13 @@
         if(Object.prototype.hasOwnProperty.call(event.missile, key)) missile[key] = event.missile[key];
       });
       missile.id = missileId;
-      missile.launcherType = 'gtc';
+      const isAir=event.missile.launcherType==='plane';
+      missile.launcherType = isAir?'plane':'gtc';
       missile.status = 'fly';
-      missile.localOnlyAnimation = true;
-      missile.__setcaLocalGtcAnimation = true;
-      const instructorAuthority = __SETCA_isExcsSharedRoom() ? window.__SETCA_isExcsWhiteController() : __SETCA_isInstructorAuthority();
+      missile.localOnlyAnimation = !isAir;
+      missile.__setcaLocalGtcAnimation = !isAir;
+      missile.globalAirLaunch=isAir;
+      const instructorAuthority = __SETCA_isExcsSharedRoom() ? window.__SETCA_isExcsWhiteController() : (__SETCA_isInstructorAuthority()&&(!isAir||window.__SETCA_isOwnTeam(missile)));
       missile.__setcaGlobalGtcReplica = !instructorAuthority;
       missile.__setcaGlobalGtcAuthority = instructorAuthority;
       missile.__setcaGlobalSourceClientId = String(event.sourceClientId || '');
@@ -738,9 +757,18 @@
       if(event.missile.samDualLaunch && typeof event.missile.samDualLaunch === 'object'){
         try{ missile.samDualLaunch = JSON.parse(JSON.stringify(event.missile.samDualLaunch)); }catch(_){ }
       }
-      __SETCA_fastForwardGtcReplica(missile, ageMs);
+      if(!isAir){
+        window.__SETCA_recordGroundLaunch?.(missile);
+        __SETCA_fastForwardGtcReplica(missile, ageMs);
+      }
       __setcaAppliedGtcLaunchIds.add(missileId);
       st.missiles.push(missile);
+      if(isAir){
+        const source=(st.planes||[]).find(p=>String(p.id)===String(missile.launcher));
+        if(source && Number.isFinite(+missile.launcherRemainingPayload))source.payloadMissiles=Math.max(0,+missile.launcherRemainingPayload);
+        const ids=new Set([...(st.missiles||[]),...(st.impactMarks||[])].filter(m=>m.launcherType==='plane').map(m=>String(m.missileId||m.id)));
+        st.missileStats=__normalizeMissileStats(st.missileStats);st.missileStats.aircraft=Math.max(st.missileStats.aircraft,ids.size);
+      }
       return true;
     }catch(e){
       console.warn('SETCA global GTC launch apply error:', e);
@@ -765,7 +793,7 @@
     }
     if(__setcaPendingGtcLaunches.size && !__setcaGtcLaunchDrainScheduled){
       __setcaGtcLaunchDrainScheduled = true;
-      __SETCA_runWhenFrameIsFree(__SETCA_drainGlobalGtcLaunchQueue, 180);
+      __SETCA_scheduleRealtimeTask(__SETCA_drainGlobalGtcLaunchQueue);
     }
     return processed;
   }
@@ -778,7 +806,7 @@
       __setcaPendingGtcLaunches.set(missileId, event);
       if(!__setcaGtcLaunchDrainScheduled){
         __setcaGtcLaunchDrainScheduled = true;
-        __SETCA_runWhenFrameIsFree(__SETCA_drainGlobalGtcLaunchQueue, 180);
+        __SETCA_scheduleRealtimeTask(__SETCA_drainGlobalGtcLaunchQueue);
       }
       return true;
     }catch(_){
@@ -789,14 +817,22 @@
   async function __SETCA_publishGlobalGtcLaunch(missile){
     try{
       if(__localOnlyMode || !missile || !missile.id || !__SETCA_canLaunchGtcMissile()) return false;
+      const isAir=missile.launcherType==='plane';
       const role = __SETCA_getSharedWriteRole() || '';
+      if(isAir && !__SETCA_isInstructorAuthority())return false;
       if(!window.__SETCA_isExcsWhiteController() && !['default','odt','samallocator'].includes(role)) return false;
       const missileId = String(missile.id || '').trim();
       if(!missileId || missile.__setcaGlobalLaunchPublished) return false;
       missile.__setcaGlobalLaunchPublished = true;
+      if(isAir)missile.globalAirLaunch=true;
       if(window.__SETCA_prepareMissileLifecycle) window.__SETCA_prepareMissileLifecycle(missile);
       const now = Date.now();
       const launchTtlMs = Math.max(60000, Math.min(900000, Number(missile.lifeMs || 240000) + 30000));
+      if(!isAir){
+        missile.launchX=Number(missile.x);missile.launchY=Number(missile.y);
+        const target=[...(st.planes||[]),...(st.gtc||[])].find(p=>String(p.id)===String(missile.tgt));
+        if(target) missile.targetTeam=window.__SETCA_entityTeam(target);
+      }
       const compact = {};
       __SETCA_GTC_LAUNCH_FIELDS.forEach(key=>{
         if(Object.prototype.hasOwnProperty.call(missile, key)) compact[key] = missile[key];
@@ -805,18 +841,11 @@
         try{ compact.samDualLaunch = JSON.parse(JSON.stringify(missile.samDualLaunch)); }catch(_){ }
       }
       const safeId = missileId.replace(/[^a-z0-9_-]/gi, '_').slice(0, 110);
-      const launchRef = ref(db, `rooms/${ROOM_ID}/gtcLaunches/${safeId}`);
-      if(__SETCA_isExcsSharedRoom()){
-        const source=(st.gtc||[]).find(u=>String(u.id)===String(missile.launcher));
-        const target=(st.planes||[]).find(p=>String(p.id)===String(missile.tgt));
-        const targetTeam=target && window.__SETCA_entityTeam(target);
-        if(source && ['blue','red'].includes(targetTeam)){
-          const key=encodeURIComponent(String(source.id)).replace(/[.#$\[\]/]/g,'_');
-          set(ref(db,`rooms/${ROOM_ID}/groundReveals/${targetTeam}/${key}`),{
-            id:String(source.id),name:String(source.name||source.id),team:window.__SETCA_entityTeam(source),
-            x:Number(source.x)||0,y:Number(source.y)||0,launchedAt:now
-          }).catch(error=>console.warn("SETCA: no se pudo registrar el emisor",error));
-        }
+      const launchRef = ref(db, `rooms/${ROOM_ID}/${isAir?'aircraftLaunches':'gtcLaunches'}/${safeId}`);
+      if(!isAir){
+        const reveal=window.__SETCA_recordGroundLaunch?.(missile);
+        if(reveal) set(ref(db,`rooms/${ROOM_ID}/groundReveals/${reveal.team}/${reveal.key}`),reveal.row)
+          .catch(error=>console.warn("SETCA: no se pudo registrar el emisor",error));
       }
       const sourceIsInstructor = __SETCA_isExcsSharedRoom() ? window.__SETCA_isExcsWhiteController() : __SETCA_isInstructorAuthority();
       missile.__setcaGlobalGtcReplica = !sourceIsInstructor;
@@ -824,6 +853,7 @@
       const payload = {
         version:1,
         missileId,
+        sceneResetAt:Number(window.__SETCA_sceneResetAt)||0,
         missile:compact,
         sourceClientId:__setcaGtcClientId,
         by:currentUID || 'pending',
@@ -985,7 +1015,7 @@
     }
     if(__setcaPendingAircraftAdds.size && !__setcaAircraftAddDrainScheduled){
       __setcaAircraftAddDrainScheduled = true;
-      __SETCA_runWhenFrameIsFree(__SETCA_drainAircraftAddQueue, 220);
+      __SETCA_scheduleRealtimeTask(__SETCA_drainAircraftAddQueue);
     }
   }
 
@@ -997,7 +1027,7 @@
       __setcaPendingAircraftAdds.set(planeId, event);
       if(!__setcaAircraftAddDrainScheduled){
         __setcaAircraftAddDrainScheduled = true;
-        __SETCA_runWhenFrameIsFree(__SETCA_drainAircraftAddQueue, 220);
+        __SETCA_scheduleRealtimeTask(__SETCA_drainAircraftAddQueue);
       }
       return true;
     }catch(_){
@@ -1017,6 +1047,8 @@
   window.__SETCA_SYNC_STAGING = __SETCA_SYNC_STAGING;
   let __setcaStageTimer = null;
   let __setcaPlanePanelRefreshTimer = null;
+  let __setcaPlanePanelRefreshRunning = false;
+  let __setcaPlanePanelRefreshAgain = false;
   let __setcaPlanePanelRefreshStructural = false;
 
   function __setcaStageNow(){ return Date.now(); }
@@ -1099,12 +1131,30 @@
     }));
   }
 
+  function __SETCA_refreshFlightControlValues(){
+    const active=document.activeElement;
+    for(const source of window.st?.planes||[]){
+      if(window.__SETCA_canSeePlane && !window.__SETCA_canSeePlane(source)) continue;
+      const p=window.__SETCA_contactView?window.__SETCA_contactView(source):source;
+      const inputs=[['hdg',Number(p.tgtHdg).toFixed(0)],
+        ['spd',(st.metric?Number(p.tgtSpd):Number(p.tgtSpd)/1.852).toFixed(0)],
+        ['alt',String(Math.trunc(st.metric?Number(p.tgtAlt)*.3048:Number(p.tgtAlt)))],
+        ['tr',Number(p.turn).toFixed(1)]];
+      for(const [prefix,value] of inputs){
+        const input=document.getElementById(prefix+'-'+p.id);
+        if(input && input!==active && input.value!==value) input.value=value;
+      }
+    }
+  }
+  window.__SETCA_refreshFlightControlValues=__SETCA_refreshFlightControlValues;
   function __setcaSchedulePlanePanelRefresh(delayMs, structural=false){
     const wait = Math.max(50, Number.isFinite(+delayMs) ? +delayMs : __SETCA_SYNC_STAGING.planePanelRefreshMs);
     if(structural) __setcaPlanePanelRefreshStructural = true;
+    if(__setcaPlanePanelRefreshRunning){__setcaPlanePanelRefreshAgain=true;return true;}
     if(__setcaPlanePanelRefreshTimer) return true;
     __setcaPlanePanelRefreshTimer = setTimeout(()=>{
       __setcaPlanePanelRefreshTimer = null;
+      __setcaPlanePanelRefreshRunning = true;
       const includeStructural = __setcaPlanePanelRefreshStructural;
       __setcaPlanePanelRefreshStructural = false;
       const scrollState = ['left','right'].map(id=>{
@@ -1112,11 +1162,14 @@
         return el ? {id, top:el.scrollTop, left:el.scrollLeft} : null;
       }).filter(Boolean);
       const activeId = document.activeElement && document.activeElement.id ? document.activeElement.id : '';
-      const tasks = [
+      const tasks = includeStructural ? [
         ()=>{ try{ repaintPlanesList && repaintPlanesList(); }catch(_){} },
         ()=>{ try{ repaintNav && repaintNav(); }catch(_){} },
         ()=>{ try{ repaintAlt && repaintAlt(); }catch(_){} },
         ()=>{ try{ repaintStudent && repaintStudent(); }catch(_){} }
+      ] : [
+        ()=>{ try{ __SETCA_refreshFlightControlValues(); }catch(_){} },
+        ()=>{ try{ if(st.sel?.length && typeof repaintStudent==='function') repaintStudent(); }catch(_){} }
       ];
       if(includeStructural){
         tasks.push(
@@ -1136,6 +1189,11 @@
           if(activeId){
             const active = document.getElementById(activeId);
             try{ if(active && typeof active.focus === 'function') active.focus({preventScroll:true}); }catch(_){}
+          }
+          __setcaPlanePanelRefreshRunning = false;
+          if(__setcaPlanePanelRefreshAgain || __setcaPlanePanelRefreshStructural){
+            __setcaPlanePanelRefreshAgain=false;
+            __setcaSchedulePlanePanelRefresh(wait);
           }
           return;
         }
@@ -1171,7 +1229,7 @@
 
   // Canal ligero para órdenes y posición final. El arrastre intermedio queda
   // solo en la pantalla del instructor; el estado completo sigue siendo autoridad.
-  const __setcaLiveFields = new Set(['x','y','hdg','spd','alt','tgtHdg','tgtSpd','tgtAlt','turn','turnBias','verticalRateFpm','flightProcedure','aarEnabled','aarTankCount','aarAuto','aarTargetId']);
+  const __setcaLiveFields = new Set(['x','y','hdg','spd','alt','tgtHdg','tgtSpd','tgtAlt','turn','turnBias','verticalRateFpm','flightProcedure','aarEnabled','aarTankCount','aarAuto','aarTargetId','weaponLock','targetId','ctxMissileType']);
   const __setcaLivePending = new Map();
   const __setcaLiveRecent = new Map();
   const __setcaLiveFieldVersions = new Map();
@@ -1194,7 +1252,9 @@
         else if(procedure && ['scramble','departure','arrival'].includes(procedure.mode))
           clean[key]=JSON.parse(JSON.stringify(procedure));
       }else if(key==='aarEnabled'||key==='aarAuto') clean[key]=patch[key]===true;
-      else if(key==='aarTargetId') clean[key]=String(patch[key]||'').slice(0,110);
+      else if(key==='aarTargetId'||key==='targetId') clean[key]=String(patch[key]||'').slice(0,110);
+      else if(key==='ctxMissileType') clean[key]=/R-?77/i.test(String(patch[key]))?'R77':'AMRAAM';
+      else if(key==='weaponLock') clean[key]=patch[key] && typeof patch[key]==='object'?JSON.parse(JSON.stringify(patch[key])):false;
       else if(key==='aarTankCount') clean[key]=Math.max(0,Math.min(2,Math.round(Number(patch[key])||0)));
       else if(key==='turnBias') clean[key]=patch[key]==='L'||patch[key]==='R'?patch[key]:'';
       else if(patch[key]!==null && patch[key]!=='' && Number.isFinite(Number(patch[key]))) clean[key]=Number(patch[key]);
@@ -1220,7 +1280,7 @@
   window.__SETCA_publishAircraftLive = function(plane,patch,force=false){
     if(__localOnlyMode || window.__SETCA_SCENE_LOADING || !__SETCA_canWriteSharedState() || !plane || !plane.id || !window.__SETCA_isOwnTeam(plane)) return false;
     if(window.__SETCA_prepareRefuelOrder) patch=window.__SETCA_prepareRefuelOrder(patch);
-    if(patch?.aarAuto===false && plane.aarAuto) __SETCA_applyFlightTargets(plane,patch);
+    if(patch?.aarAuto===false && (plane.aarAuto || typeof plane.aarExitHeading==='number')) __SETCA_applyFlightTargets(plane,patch);
     const clean=__SETCA_cleanLivePatch(patch);
     if(!Object.keys(clean).length) return false;
     const team=String(window.__SETCA_entityTeam(plane) || window.__SETCA_getCurrentTeam() || '').toLowerCase();
@@ -1262,8 +1322,10 @@
       if(!previous || at>Number(previous.update.at||0)) __setcaLiveAwaitingPlane.set(pendingKey,{team,update});
       return;
     }
-    if(window.__SETCA_aircraftDragActive && window.__SETCA_aircraftDragPlaneId===id) return;
     const patch=__SETCA_cleanLivePatch(update.patch);
+    // El cursor controla solo la posición arrastrada. Otros instructores
+    // pueden seguir dando rumbo, altura y velocidad a esa aeronave.
+    if(window.__SETCA_aircraftDragActive && window.__SETCA_aircraftDragPlaneId===id){delete patch.x;delete patch.y;}
     // Dos instructores pueden confirmar ejes distintos del mismo avión a la
     // vez. Ordenar por campo evita descartar una velocidad porque una orden
     // de altura más reciente ya llegó. Empates usan el mismo orden en todos.
@@ -1293,12 +1355,13 @@
   // muestras pequeñas por equipo; las órdenes discretas usan aircraftLive.
   let __setcaLastMotionTeams = new Set();
   window.__SETCA_publishAircraftMotion = function(){
-    if(__localOnlyMode || window.__SETCA_SCENE_LOADING || window.__SETCA_aircraftDragActive ||
+    if(__localOnlyMode || window.__SETCA_SCENE_LOADING ||
        !__setcaStateHydrated || !__SETCA_canWriteSharedState()) return false;
     const byTeam=new Map();
     const at=Date.now();
     for(const p of (st.planes||[])){
       if(!p || !p.id || !window.__SETCA_isOwnTeam(p)) continue;
+      if(window.__SETCA_aircraftDragActive && String(window.__SETCA_aircraftDragPlaneId)===String(p.id)) continue;
       const team=String(window.__SETCA_entityTeam(p)||'').toLowerCase();
       if(!['blue','red','white'].includes(team)) continue;
       if(!byTeam.has(team)) byTeam.set(team,{});
@@ -1306,8 +1369,12 @@
       byTeam.get(team)[key]={id:String(p.id),at,x:Number(p.x)||0,y:Number(p.y)||0,
         hdg:Number(p.hdg)||0,spd:Number(p.spd)||0,alt:Number(p.alt)||0,
         cmdAt:Number(p.__cmdAt)||0,
-        ...(p.flightProcedure || p.__procedureMotion || p.__aarMotion ? {flightProcedure:p.flightProcedure||false,
-          tgtHdg:p.tgtHdg,tgtAlt:p.tgtAlt,tgtSpd:p.tgtSpd} : {}),
+        tgtHdg:Number.isFinite(+p.tgtHdg)?+p.tgtHdg:Number(p.hdg)||0,
+        tgtAlt:Number.isFinite(+p.tgtAlt)?+p.tgtAlt:Number(p.alt)||0,
+        tgtSpd:Number.isFinite(+p.tgtSpd)?+p.tgtSpd:Number(p.spd)||0,
+        ...(Number.isFinite(+p.turn)?{turn:+p.turn}:{}),turnBias:p.turnBias||'',
+        ...(Number.isFinite(+p.verticalRateFpm)?{verticalRateFpm:+p.verticalRateFpm}:{}),
+        ...(p.flightProcedure || p.__procedureMotion || p.__aarMotion ? {flightProcedure:p.flightProcedure||false} : {}),
         ...(window.__SETCA_aarMotion ? window.__SETCA_aarMotion(p) : {}),
         fuel:Number.isFinite(+p.fuel)?+p.fuel:null,
         fuelBurnPctPerHour:Number.isFinite(+p.__fuelBurnPctPerHour)?+p.__fuelBurnPctPerHour:null,
@@ -1374,6 +1441,10 @@
     // muestra anterior de WHITE; de otro modo RED/BLUE quedarían congelados.
     if(at<=Number(p.__motionAt||0) || Number(p.__liveAt||0)>Number(update.cmdAt||0)) return;
     p.__motionAt=at;
+    // Recuperar el objetivo vigente al entrar tarde o reconectar, aunque no
+    // se haya recibido cada orden previa. Las órdenes nuevas siguen protegidas.
+    for(const key of ['tgtHdg','tgtAlt','tgtSpd','turn','verticalRateFpm']) if(Number.isFinite(update[key])) p[key]=update[key];
+    if(Object.prototype.hasOwnProperty.call(update,'turnBias')) p.turnBias=update.turnBias==='L'||update.turnBias==='R'?update.turnBias:null;
     const procedureEnded=!!p.flightProcedure && update.flightProcedure===false;
     if(Object.prototype.hasOwnProperty.call(update,'flightProcedure')){
       p.__procedureMotion=true;
@@ -1389,6 +1460,7 @@
       for(const key of ['tgtHdg','tgtSpd','tgtAlt']) if(Number.isFinite(update[key])) p[key]=update[key];
     }
     for(const key of ['aarTargetId','aarPhase']) if(typeof update[key]==='string') p[key]=update[key];
+    if(Object.prototype.hasOwnProperty.call(update,'aarExitHeading')) p.aarExitHeading=Number.isFinite(update.aarExitHeading)?update.aarExitHeading:false;
     // La réplica ya cumple la orden localmente. Corregir solo una divergencia
     // real evita que una muestra de red tardía haga rebotar el símbolo.
     const age=Math.min(5,Math.max(0,(Date.now()+__setcaServerTimeOffsetMs-at)/1000));
@@ -1418,7 +1490,7 @@
     'speedRateKmhps','awacsSweepAng','xpdr','name','tipo','fail','fuel','__fuelBurnPctPerHour','payloadMissiles','payloadMax',
     'jamming','awacsCoverage','airRadarRangeNm','radarCeilingFt','sensorAcquireSec','awacsRangeNm',
     'weaponAcquireSec','missileRangeAmraamNm','missileRangeR77Nm','capAssignedId','capTrackDirection','capAssignedAt',
-    'arwyAssignedId','arwyTrackDirection','arwyAssignedAt','flightProcedure','aarEnabled','aarTankCount','aarTank1','aarTank2','aarStatus','aarSourceId','aarAuto','aarTargetId','aarPhase','weaponLock','__cmdAt','__cmdPatch'
+    'arwyAssignedId','arwyTrackDirection','arwyAssignedAt','flightProcedure','aarEnabled','aarTankCount','aarTank1','aarTank2','aarStatus','aarSourceId','aarAuto','aarTargetId','aarPhase','aarExitHeading','weaponLock','__cmdAt','__cmdPatch'
   ]);
 
   function __setcaPlaneWithDynamicFields(base, dynamicSrc){
@@ -1449,6 +1521,7 @@
       const now = Date.now();
       const payload = {
         ...impact,
+        sceneResetAt:Number(window.__SETCA_sceneResetAt)||0,
         result:String(result || impact.type || '').toLowerCase(),
         launcherId:String(impact.launcherId || impact.by || ''),
         missileStats:__normalizeMissileStats(window.st && window.st.missileStats),
@@ -1460,7 +1533,7 @@
       };
       const outcomeRef = ref(db, `rooms/${ROOM_ID}/gtcOutcomes/${id}`);
       await set(outcomeRef, payload);
-      try{ set(ref(db, `rooms/${ROOM_ID}/gtcLaunches/${id}`), null); }catch(_){ }
+      try{ set(ref(db, `rooms/${ROOM_ID}/${impact.launcherType==='plane'?'aircraftLaunches':'gtcLaunches'}/${id}`), null); }catch(_){ }
       setTimeout(()=>{ try{ set(outcomeRef, null); }catch(_){ } }, 120000);
       return true;
     }catch(e){
@@ -1472,6 +1545,7 @@
   function __SETCA_applyAuthoritativeGtcOutcome(event){
     try{
       if(!event || !window.st) return false;
+      if(__SETCA_isStaleMissileEvent(event))return false;
       const result = String(event.result || event.type || '').toLowerCase();
       const missileId = String(event.missileId || '').trim();
       const targetId = String(event.targetId || '').trim();
@@ -1495,7 +1569,8 @@
           missileId,
           missileName:String(event.missileName || 'MISIL').slice(0, 80),
           launcherName:String(event.launcherName || event.launcherId || '').slice(0, 80),
-          launcherType:'gtc',
+          launcherType:event.launcherType==='plane'?'plane':'gtc',
+          targetKind:event.targetKind==='gtc'?'gtc':'plane',
           targetId,
           targetName:String(event.targetName || targetId || 'BLANCO').slice(0, 80),
           ts:Number(event.ts || event.authoritativeAt || Date.now()) || Date.now(),
@@ -1517,7 +1592,8 @@
       }
       if(result === 'hit' && targetId){
         window.st.planes = Array.isArray(window.st.planes) ? window.st.planes : [];
-        __SETCA_removeEntityById(window.st.planes, targetId);
+        if(event.targetKind==='gtc')__SETCA_removeEntityById(window.st.gtc,targetId);
+        else __SETCA_removeEntityById(window.st.planes, targetId);
         if(window.st.roles && Object.prototype.hasOwnProperty.call(window.st.roles, targetId)) delete window.st.roles[targetId];
         if(Array.isArray(window.st.sel)) window.st.sel = window.st.sel.filter(id=>String(id || '') !== targetId);
         if(Array.isArray(window.st.pairs)) window.st.pairs = window.st.pairs.filter(pr=>String(pr && pr.a || '') !== targetId && String(pr && pr.b || '') !== targetId);
@@ -1561,7 +1637,7 @@
     }
     if(__setcaPendingGtcOutcomes.size && !__setcaGtcOutcomeDrainScheduled){
       __setcaGtcOutcomeDrainScheduled = true;
-      __SETCA_runWhenFrameIsFree(__SETCA_drainAuthoritativeGtcOutcomeQueue, 260);
+      __SETCA_scheduleRealtimeTask(__SETCA_drainAuthoritativeGtcOutcomeQueue);
     }
     return processed;
   }
@@ -1574,7 +1650,7 @@
       __setcaPendingGtcOutcomes.set(eventId, event);
       if(!__setcaGtcOutcomeDrainScheduled){
         __setcaGtcOutcomeDrainScheduled = true;
-        __SETCA_runWhenFrameIsFree(__SETCA_drainAuthoritativeGtcOutcomeQueue, 260);
+        __SETCA_scheduleRealtimeTask(__SETCA_drainAuthoritativeGtcOutcomeQueue);
       }
       return true;
     }catch(_){
@@ -1692,6 +1768,33 @@
     'missileMaxShots','missileSalvoSize','missileShotIntervalMs','missileReloadMs',
     'missileShotsFired','missileSalvoShots','missileLastLaunchAt','missileNextLaunchAt','missileReloadUntil'
   ]);
+  // Los nombres se confirman aparte del objetivo local de ODT/SAM.
+  // Una edición modifica solo ese campo y conserva las maniobras concurrentes.
+  window.__SETCA_publishGtcName = async function(unit,name){
+    const role=__SETCA_getSharedWriteRole(),clean=String(name||'').trim().toUpperCase().slice(0,80);
+    if(__localOnlyMode || !__setcaStateHydrated || !unit?.id || !clean || !window.__SETCA_isOwnTeam(unit) ||
+      (!window.__SETCA_isExcsWhiteController() && !['default','odt','samallocator'].includes(role))) return false;
+    const team=window.__SETCA_entityTeam(unit),id=String(unit.id);
+    const result=await runTransaction(stateRef,current=>{
+      if(!current) return;
+      const list=__setcaPlaneRosterArray(current.gtc),asset=list.find(u=>String(u.id)===id);
+      if(!asset || window.__SETCA_entityTeam(asset)!==team) return;
+      if(list.some(u=>String(u.id)!==id && String(u.name||'').trim().toUpperCase()===clean)) return;
+      return {...current,gtc:list.map(u=>String(u.id)===id?{...u,name:clean}:u),
+        lastWriteBy:currentUID,lastWriteClient:__setcaStateClientId,lastWriteRole:role,instructorAuthority:true,lastUpdate:serverTimestamp()};
+    });
+    if(!result?.committed){
+      const snap=await get(stateRef),rows=__setcaPlaneRosterArray(snap.val()?.gtc);
+      const canonical=rows.find(u=>String(u.id)===id);
+      const live=(window.st?.gtc||[]).find(u=>String(u.id)===id);
+      if(canonical&&live) live.name=canonical.name;
+      if(typeof repaintGTC==='function') repaintGTC();
+      return false;
+    }
+    const baseline=__setcaExcsGtcBaseline.get(id);
+    if(baseline) __setcaExcsGtcBaseline.set(id,{...baseline,name:clean});
+    return true;
+  };
   async function __SETCA_publishGtcRuntimePatch(unit){
     try{
       if(__localOnlyMode || !unit || !unit.id || !__SETCA_canLaunchGtcMissile()) return false;
@@ -1750,6 +1853,7 @@
   }
 
   try{ window.__SETCA_publishGlobalGtcLaunch = __SETCA_publishGlobalGtcLaunch; }catch(_){ }
+  try{ window.__SETCA_publishGlobalAircraftLaunch = __SETCA_publishGlobalGtcLaunch; }catch(_){ }
   try{ window.__SETCA_applyGlobalGtcLaunch = __SETCA_applyGlobalGtcLaunch; }catch(_){ }
   try{ window.__SETCA_queueGlobalGtcLaunch = __SETCA_queueGlobalGtcLaunch; }catch(_){ }
   try{ window.__SETCA_publishAircraftAdded = __SETCA_publishAircraftAdded; }catch(_){ }
@@ -1862,11 +1966,18 @@
     'enabled','active','radarOn','targetId','samDual','covR','covH','misR','misH','covOpacity','sensorAcquireSec'];
   const __SETCA_EXCS_PLANE_CAPABILITY_FIELDS = new Set(['payloadMissiles','payloadMax','airRadarRangeNm','radarCeilingFt','sensorAcquireSec','awacsRangeNm','weaponAcquireSec','missileRangeAmraamNm','missileRangeR77Nm']);
   const __SETCA_EXCS_GTC_CAPABILITY_FIELDS = new Set(['covR','covH','misR','misH','covOpacity','sensorAcquireSec']);
+  function __setcaExcsValuesEqual(key,a,b){
+    // Firebase omite null. "Sin giro/objetivo/LOCK" conserva el mismo
+    // significado antes y después de recibir una muestra de movimiento.
+    if(['turnBias','targetId','aarTargetId','beAssignedId'].includes(key)){a=a||'';b=b||'';}
+    else if(key==='flightProcedure'||key==='weaponLock'){a=a||false;b=b||false;}
+    return __setcaSafeJson(a)===__setcaSafeJson(b);
+  }
   function __setcaExcsDiff(entity, baseline, fields){
     if(!baseline || !entity) return {};
     const patch = {};
     fields.forEach(key=>{
-      if(Object.prototype.hasOwnProperty.call(entity,key) && __setcaSafeJson(entity[key]) !== __setcaSafeJson(baseline[key])) patch[key] = entity[key];
+      if(Object.prototype.hasOwnProperty.call(entity,key) && !__setcaExcsValuesEqual(key,entity[key],baseline[key])) patch[key] = entity[key];
     });
     return patch;
   }
@@ -1889,7 +2000,7 @@
         }
         const live=__setcaExcsLiveSent.get(String(entity.id))||{};
         for(const key of Object.keys(patch))
-          if(Object.prototype.hasOwnProperty.call(live,key) && __setcaSafeJson(patch[key])===__setcaSafeJson(live[key])) delete patch[key];
+          if(Object.prototype.hasOwnProperty.call(live,key) && __setcaExcsValuesEqual(key,patch[key],live[key])) delete patch[key];
       }
       return {id:entity.id,patch};
     }).filter(row=>Object.keys(row.patch).length);
@@ -2104,6 +2215,12 @@ let __setcaLastAppliedRemoteTs = 0;
     return now-Number(__setcaInstructorLastActive.get(key)||0)<20000 ||
       now-Number(__setcaLastMotionTeamAt.get(key)||0)<5000;
   }
+  window.__SETCA_isCurrentGroundReveal = row=>{
+    if(__localOnlyMode || __SETCA_isExcsSharedRoom()) return true;
+    const team=String(row?.team||'');
+    return __setcaInstructorLocksReady && __setcaTeamInstructorActive(team) &&
+      Number(row?.launchedAt||0)>=Number(__setcaInstructorLocks[team]?.since||0);
+  };
   function __setcaFilterInactiveTeamState(source){
     if(__SETCA_isExcsSharedRoom() || !__setcaInstructorLocksReady || !source) return source;
     const filtered={...source};
@@ -2562,7 +2679,7 @@ let __setcaLastAppliedRemoteTs = 0;
         const nextMissiles = __setcaMergeRemoteArray(st.missiles, remoteActiveMissiles, {
           prefix:'missile',
           keepLocal:m=>{
-            if(__SETCA_isLocalGtcMissile(m)) return true;
+            if(__SETCA_isLocalGtcMissile(m)||m.globalAirLaunch===true) return true;
             const id=String(m && m.id || '');
             // Un eco autoritativo puede llegar durante los 900 ms de staging.
             // No retirar el lanzamiento propio hasta que Firebase lo confirme.
@@ -2667,7 +2784,7 @@ let __setcaLastAppliedRemoteTs = 0;
   }
 
   if(!__localOnlyMode){
-    if(__SETCA_isExcsSharedRoom()) onValue(ref(db,`rooms/${ROOM_ID}/groundReveals`),snap=>{
+    onValue(ref(db,`rooms/${ROOM_ID}/groundReveals`),snap=>{
       window.__SETCA_groundReveals=snap.val()||{};
     });
     // Escuchar solo el avión que cambió evita reconstruir el lote entero
@@ -2721,8 +2838,7 @@ let __setcaLastAppliedRemoteTs = 0;
       const v = snap.val() || {};
       if(v.sceneResetAt && v.sceneResetAt!==window.__SETCA_sceneResetAt){
         window.__SETCA_sceneResetAt=v.sceneResetAt;
-        for(const key of ['planes','gtc','missiles','drawings','pairs','impactMarks']) v[key]=[];
-        v.roles={};
+        window.__SETCA_groundReveals={};
         if(window.st){
           for(const key of ['planes','gtc','missiles','drawings','pairs','impactMarks']) st[key]=[];
           st.roles={};st.sel=[];
@@ -2732,6 +2848,8 @@ let __setcaLastAppliedRemoteTs = 0;
         __setcaLiveAwaitingPlane.clear(); __setcaMotionAwaitingPlane.clear();
         __setcaExcsLiveSent.clear(); __setcaExcsPlaneBaseline.clear();
         __setcaLivePending.clear();
+        __setcaPendingGtcLaunches.clear();__setcaPendingGtcOutcomes.clear();
+        __setcaAppliedGtcLaunchIds.clear();__setcaAppliedGtcOutcomeIds.clear();
         __setcaStateHydrated=true;
         applyCloudState(v,{force:true});
         return;
@@ -2827,6 +2945,9 @@ let __setcaLastAppliedRemoteTs = 0;
       if(!event) return;
       __SETCA_queueGlobalGtcLaunch(event);
     });
+    onChildAdded(aircraftLaunchesRef,snapshot=>{
+      const event=snapshot.val();if(event&&event.missile?.launcherType==='plane')__SETCA_queueGlobalGtcLaunch(event);
+    });
     onValue(gtcValidationRef, snapshot=>{
       __setcaValidationQueue = snapshot.val() || {};
       if(__setcaValidationTimer) return;
@@ -2914,7 +3035,7 @@ let __setcaLastAppliedRemoteTs = 0;
       const now=Date.now();
       const result=await runTransaction(ref(db,`rooms/${ROOM_ID}`),room=>{
         const next={...(room||{})};
-        for(const key of ['aircraftLive','aircraftMotion','gtcLaunches','gtcRuntime','gtcValidation','groundReveals','aircraftOrders','teamContacts']) delete next[key];
+        for(const key of ['aircraftLive','aircraftMotion','aircraftLaunches','gtcLaunches','gtcOutcomes','gtcRuntime','gtcValidation','groundReveals','aircraftOrders','teamContacts']) delete next[key];
         next.state={planes:[],gtc:[],missiles:[],drawings:[],roles:{},pairs:[],impactMarks:[],
           elapsed:0,globalStarted:false,excsClock:{elapsed:0,startedAt:now},
           serverPause:{active:true,at:now,byRole:'white'},sceneResetAt:now,
@@ -6418,22 +6539,7 @@ body[data-setca-role="white"].setca-excs-white-preparation #contingenciesBtn{dis
 
 
 
-<style id="setca-plane-context-target-contrast-fix">
-/* Corrección visual puntual: selector Objetivo del menú de click derecho sobre avión */
-#setcaPlaneBeCtx #setcaPlaneCtxTarget,
-#setcaPlaneBeCtx #setcaPlaneCtxTarget:hover,
-#setcaPlaneBeCtx #setcaPlaneCtxTarget:focus{
-  background:#ffffff !important;
-  color:#000000 !important;
-  border-color:rgba(0,0,0,.28) !important;
-  box-shadow:none !important;
-}
-#setcaPlaneBeCtx #setcaPlaneCtxTarget option,
-#setcaPlaneBeCtx #setcaPlaneCtxTarget optgroup{
-  background:#ffffff !important;
-  color:#000000 !important;
-}
-</style>
+
 
 
 
@@ -15343,7 +15449,7 @@ cvs.addEventListener('wheel', e => {
 
 /* ===== GTC: abrir cobertura con L + click izquierdo ===== */
 let gtcKeyL = false;
-addEventListener('keydown', (e)=>{ if(e.key==='l' || e.key==='L') gtcKeyL = true; }, true);
+addEventListener('keydown', (e)=>{ if((e.key==='l' || e.key==='L') && !e.target?.closest?.('input,textarea,select,[contenteditable="true"]')) gtcKeyL = true; }, true);
 addEventListener('keyup',   (e)=>{ if(e.key==='l' || e.key==='L') gtcKeyL = false; }, true);
 addEventListener('blur',    ()=>{ gtcKeyL = false; }, true);
 
@@ -15495,6 +15601,13 @@ function getPlaneFlightProcedure(p){
 }
 function __SETCA_applyFlightTargets(p,patch,fromNetwork=false){
   if(!fromNetwork && window.__SETCA_prepareRefuelOrder) patch=window.__SETCA_prepareRefuelOrder(patch);
+  if(Object.prototype.hasOwnProperty.call(patch,'aarAuto')){
+    if(typeof p.aarExitHeading==='number'){
+      p.turnBias=null;p.aarPhase='MANUAL';
+      if(!window.__SETCA_isManualFlightOrder?.(patch)) p.tgtHdg=p.hdg;
+    }
+    p.aarExitHeading=false;
+  }
   if(patch.aarAuto===true){
     window.__SETCA_clearPlaneCapAssignment?.(p);
     window.__SETCA_clearPlaneArwyAssignment?.(p);
@@ -15793,6 +15906,7 @@ function __SETCA_consumeAircraftPayload(plane,amount=1){
 // "Aerodynamics for Naval Aviators", apartados de alcance y autonomía.
 // https://www.grc.nasa.gov/www/k-12/airplane/sfc.html
 // https://www.faa.gov/sites/faa.gov/files/regulations_policies/handbooks_manuals/aviation/00-80T-80.pdf
+const __SETCA_FUEL_CONSUMPTION_SCALE=0.3;
 const __SETCA_FUEL_PROFILES=Object.freeze({
   fighter:Object.freeze({cruiseKts:420,altFt:30000,burnPctH:45,idlePctH:5}),
   tanker:Object.freeze({cruiseKts:430,altFt:30000,burnPctH:12.5,idlePctH:1.5}),
@@ -15826,7 +15940,7 @@ function __SETCA_planeFuelFlow(plane,turnRateDeg=0){
   const climb=Number(plane.vsFpm)||0,acceleration=Number(plane.speedRateKmhps)||0;
   const mode=plane.flightProcedure && plane.flightProcedure.mode;
   const takeoff=mode==='scramble'||mode==='departure';
-  if(altitude<50 && speedKts<30 && acceleration<=0.02 && !takeoff) return profile.idlePctH;
+  if(altitude<50 && speedKts<30 && acceleration<=0.02 && !takeoff) return profile.idlePctH*__SETCA_FUEL_CONSUMPTION_SCALE;
   const ratio=speedKts/profile.cruiseKts;
   const speedMps=speedKts/1.94384449;
   const nSquared=Math.min(81,1+Math.pow(speedMps*Math.abs(turnRateDeg)*Math.PI/180/9.80665,2));
@@ -15850,7 +15964,7 @@ function __SETCA_planeFuelFlow(plane,turnRateDeg=0){
   let demand=Math.max(drag*0.2,drag+energy);
   if(takeoff && altitude<1500) demand=Math.max(demand,mode==='scramble'?3:1.8);
   if(altitude<50 && speedKts<50 && !takeoff) demand=Math.max(0.12,0.3*ratio+Math.max(0,energy));
-  return Math.max(profile.idlePctH,Math.min(profile.burnPctH*12,profile.burnPctH*demand));
+  return Math.max(profile.idlePctH,Math.min(profile.burnPctH*12,profile.burnPctH*demand))*__SETCA_FUEL_CONSUMPTION_SCALE;
 }
 function __SETCA_updatePlaneFuel(plane,dt,turnDeltaDeg=0){
   if(!plane || typeof plane !== 'object') return 0;
@@ -15908,7 +16022,7 @@ function __SETCA_aarMotion(p){
   if(!kind) return {};
   if(kind==='tanker') __SETCA_aarStore(p);
   return {...(typeof p.aarEnabled==='boolean'?{aarEnabled:p.aarEnabled}:{}),aarStatus:p.aarStatus||'',aarSourceId:p.aarSourceId||'',
-    ...(typeof p.aarAuto==='boolean'?{aarAuto:p.aarAuto,aarTargetId:p.aarTargetId||'',aarPhase:p.aarPhase||''}:{}),
+    ...(typeof p.aarAuto==='boolean'?{aarAuto:p.aarAuto,aarTargetId:p.aarTargetId||'',aarPhase:p.aarPhase||'',aarExitHeading:Number.isFinite(p.aarExitHeading)?p.aarExitHeading:false}:{}),
     ...(kind==='tanker'?{aarTankCount:p.aarTankCount,aarTank1:p.aarTank1,aarTank2:p.aarTank2}:{})};
 }
 function __SETCA_aarContact(tanker,receiver){
@@ -15943,6 +16057,13 @@ function __SETCA_findAarTanker(receiver,planes){
   return eligible.sort((a,b)=>Math.hypot(a.x-receiver.x,a.y-receiver.y)-Math.hypot(b.x-receiver.x,b.y-receiver.y)||String(a.id).localeCompare(String(b.id)))[0] || null;
 }
 function __SETCA_applyAarGuidance(p,planes){
+  if(p && typeof p.aarExitHeading==='number' && Number.isFinite(p.aarExitHeading)){
+    if(p._hit || isPlaneKillConfirmed(p) || p.flightProcedure || p.routeEnabled || p.capAssignedId || p.arwyAssignedId){p.aarExitHeading=false;p.turnBias=null;return false;}
+    p.__aarMotion=true;
+    p.tgtHdg=p.aarExitHeading;p.turnBias='R';
+    if(Math.abs(((p.tgtHdg-p.hdg+540)%360)-180)<=0.1){p.aarExitHeading=false;p.aarPhase='LIBRE';p.turnBias=null;}
+    return true;
+  }
   if(!p || !p.aarEnabled || !p.aarAuto || __SETCA_aarKind(p)!=='receiver' || p._hit || isPlaneKillConfirmed(p)) return false;
   p.__aarMotion=true;
   if(p.flightProcedure || p.routeEnabled || p.capAssignedId || p.arwyAssignedId){
@@ -15984,7 +16105,7 @@ function __SETCA_updateAar(planes,dt){
     if(!window.__SETCA_isOwnTeam(p)) continue;
     const kind=__SETCA_aarKind(p);
     if(!kind) continue;
-    p.aarStatus=p.aarEnabled ? (p.aarAuto?p.aarPhase||'APROXIMANDO':'ESPERA') : '';
+    p.aarStatus=p.aarEnabled ? (p.aarAuto?p.aarPhase||'APROXIMANDO':'ESPERA') : p.aarPhase==='SALIDA'?'SALIDA':p.aarPhase==='LIBRE'?'COMPLETO':'';
     p.aarSourceId='';
     if(kind==='tanker'){
       const store=__SETCA_aarStore(p);
@@ -16013,6 +16134,12 @@ function __SETCA_updateAar(planes,dt){
     receiver.aarSourceId=String(tanker.id);
     receiver.aarStatus=receiver.fuel>=100-1e-8 ? 'COMPLETO' : 'RECARGANDO';
     tanker.aarStatus=receiver.aarStatus==='COMPLETO' ? 'CONECTADO' : 'TRANSFIRIENDO';
+    if(receiver.aarStatus==='COMPLETO'){
+      // Soltar el contacto una sola vez y dejar libre la estación de recarga.
+      Object.assign(receiver,{aarEnabled:false,aarAuto:false,aarTargetId:'',aarPhase:'SALIDA',
+        aarExitHeading:(Number(tanker.hdg)+90)%360,tgtHdg:(Number(tanker.hdg)+90)%360,
+        tgtSpd:receiver.spd,tgtAlt:receiver.alt,turnBias:'R',__aarMotion:true});
+    }
   }
 }
 function __SETCA_aarLabel(p){
@@ -16891,6 +17018,7 @@ function __SETCA_validateAircraftWeaponLock(launcher,target,type,now=Date.now())
 function __SETCA_syncAircraftWeaponLock(launcher){
   try{ if(window.__SETCA_markAircraftDirty) window.__SETCA_markAircraftDirty(launcher); }catch(_){ }
   try{
+    if(window.__SETCA_publishAircraftLive && window.__SETCA_publishAircraftLive(launcher,{targetId:launcher.targetId||'',ctxMissileType:launcher.ctxMissileType||'AMRAAM',weaponLock:launcher.weaponLock||false},true)) return;
     if(window._SETCA_SYNC && typeof window._SETCA_SYNC.pushNow === 'function') window._SETCA_SYNC.pushNow();
   }catch(_){ }
 }
@@ -16906,22 +17034,68 @@ function __SETCA_canAcquireGroundTarget(target,launcher){
   if(!target||target._hit||!launcher) return false;
   if(window.__SETCA_canSeeOwnedEntity&&window.__SETCA_canSeeOwnedEntity(target)) return true;
   const team=window.__SETCA_entityTeam(launcher);
-  if(Object.values((window.__SETCA_groundReveals||{})[team]||{}).some(row=>String(row.id)===String(target.id))) return true;
+  if(Object.values((window.__SETCA_groundReveals||{})[team]||{}).some(row=>String(row.id)===String(target.id) && (!window.__SETCA_isCurrentGroundReveal || window.__SETCA_isCurrentGroundReveal(row)))) return true;
   if(target.enabled===false||target.active===false||target.radarOn===false) return false;
   const radius=Number(target.covR),ceiling=Number(target.covH),altitude=Number(launcher.alt);
   if(!(Number.isFinite(radius)&&radius>0&&Number.isFinite(ceiling)&&ceiling>0&&Number.isFinite(altitude)&&altitude<=ceiling)) return false;
   const distance=Math.hypot(Number(launcher.x||0)-Number(target.x||0),Number(launcher.y||0)-Number(target.y||0));
   return Number.isFinite(distance)&&distance<=radius;
 }
+function __SETCA_recordGroundLaunch(m){
+  if(!m || !['gtc','ground'].includes(m.launcherType)) return null;
+  const source=(st.gtc||[]).find(u=>String(u.id)===String(m.launcher));
+  const target=[...(st.planes||[]),...(st.gtc||[])].find(u=>String(u.id)===String(m.tgt));
+  const team=m.targetTeam || (target && window.__SETCA_entityTeam(target));
+  const sourceTeam=source ? window.__SETCA_entityTeam(source) : window.__SETCA_entityTeam(m);
+  const x=Number(m.launchX ?? source?.x),y=Number(m.launchY ?? source?.y);
+  if(!['blue','red'].includes(team) || team===sourceTeam || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const key=encodeURIComponent(String(m.launcher||m.id)).replace(/[.#$\[\]/]/g,'_');
+  const row={id:String(m.launcher||m.id),name:String(m.launcherName||source?.name||m.launcher||'EMISOR'),
+    team:sourceTeam,x,y,launchedAt:Number(m.sourceLaunchedAt||m.launchedAt)||Date.now(),missileId:String(m.id)};
+  const map=window.__SETCA_groundReveals||(window.__SETCA_groundReveals={});
+  const rows=map[team]||(map[team]={}),previous=rows[key];
+  if(!previous || Number(previous.launchedAt)<=row.launchedAt) rows[key]=row;
+  m.__groundOriginRecorded=true;
+  return {team,key,row};
+}
+window.__SETCA_recordGroundLaunch=__SETCA_recordGroundLaunch;
 function __SETCA_drawRevealedGround(){
-  const team=window.__SETCA_getCurrentTeam();
-  for(const row of Object.values((window.__SETCA_groundReveals||{})[team]||{})){
-    const source=(st.gtc||[]).find(u=>String(u.id)===String(row.id));
-    if(!source || source._hit || window.__SETCA_isOwnTeam(source)) continue;
+  const team=window.__SETCA_getCurrentTeam(),map=window.__SETCA_groundReveals||{};
+  const rows=team==='white' ? [...Object.values(map.blue||{}),...Object.values(map.red||{})] : Object.values(map[team]||{});
+  for(const row of rows){
+    if(window.__SETCA_isCurrentGroundReveal && !window.__SETCA_isCurrentGroundReveal(row)) continue;
+    if(!Number.isFinite(Number(row.x)) || !Number.isFinite(Number(row.y))) continue;
     const p=toScreen(Number(row.x)||0,Number(row.y)||0);
     ctx.save();ctx.strokeStyle='#ff6655';ctx.fillStyle='#ff9988';ctx.lineWidth=1.5;
     ctx.strokeRect(p.x-6,p.y-6,12,12);ctx.font='11px monospace';
     ctx.fillText('G · '+String(row.name||row.id),p.x+10,p.y-7);ctx.restore();
+  }
+}
+function __SETCA_getAircraftLockLines(){
+  if(!(st.planes||[]).some(p=>p?.weaponLock)) return [];
+  const entities=new Map([...(st.planes||[]),...(st.gtc||[])].filter(Boolean).map(p=>[String(p.id),p]));
+  const lines=[];
+  for(const p of st.planes||[]){
+    if(!p.weaponLock || p._hit || isPlaneKillConfirmed(p) || !window.__SETCA_isOwnTeam(p) || !window.__SETCA_canRenderPlane?.(p)) continue;
+    const target=entities.get(String(p.weaponLock.targetId));
+    if(!target || target._hit || (st.planes.includes(target) ? isPlaneKillConfirmed(target)||!isPlaneVisibleToCurrentRole(target) : !__SETCA_canAcquireGroundTarget(target,p))) continue;
+    const type=p.weaponLock.missileType||p.ctxMissileType||'AMRAAM';
+    const lock=__SETCA_validateAircraftWeaponLock(p,target,type);
+    if(!lock.ok && !(lock.state==='acquiring' && __SETCA_aircraftEngagementGeometry(p,target).inside &&
+      Math.hypot(target.x-p.x,target.y-p.y)<=__SETCA_aircraftWeaponRangeNm(type,p))) continue;
+    lines.push({source:p,target,state:lock.state});
+  }
+  return lines;
+}
+window.__SETCA_getAircraftLockLines=__SETCA_getAircraftLockLines;
+function __SETCA_drawAircraftLockLines(){
+  for(const line of __SETCA_getAircraftLockLines()){
+    const source=window.__SETCA_interpolatedPlane?.(line.source)||line.source;
+    const target=st.planes.includes(line.target)?(window.__SETCA_interpolatedPlane?.(line.target)||line.target):line.target;
+    const a=toScreen(source.x,source.y),b=toScreen(target.x,target.y);
+    ctx.save();ctx.strokeStyle='#e5d777';ctx.globalAlpha=.7;ctx.lineWidth=.75;
+    ctx.setLineDash(line.state==='acquiring'?[3,4]:[]);
+    ctx.beginPath();ctx.moveTo(a.x,a.y);ctx.lineTo(b.x,b.y);ctx.stroke();ctx.restore();
   }
 }
 function __SETCA_beginAircraftWeaponLock(launcher,targetId,type){
@@ -16989,7 +17163,7 @@ function launch(launcherId,targetId,type){
     return false;
   }
   const missile = {
-    id:'MS'+Date.now(),
+    id:window.__SETCA_newAircraftId?window.__SETCA_newAircraftId('MS'):'MS'+Date.now()+Math.random().toString(36).slice(2,10),
     team:window.__SETCA_entityTeam(L),
     name:type==='R77'?'R-77':'AMRAAM',
     x:+L.x||0,
@@ -17018,9 +17192,12 @@ function launch(launcherId,targetId,type){
   missile.weaponLockTargetId = String(L.weaponLock && L.weaponLock.targetId || targetId);
   __SETCA_prepareMissileLifecycle(missile);
   if(!__SETCA_consumeAircraftPayload(L,1)) return false;
+  missile.launcherRemainingPayload=L.payloadMissiles;
+  if(window.__SETCA_publishGlobalAircraftLaunch && !window.__SETCA_isLocalOnlyMode?.())missile.globalAirLaunch=true;
   st.missileStats = __normalizeMissileStats(st.missileStats);
   st.missileStats.aircraft += 1;
   st.missiles.push(missile);
+  if(missile.globalAirLaunch)Promise.resolve(window.__SETCA_publishGlobalAircraftLaunch(missile)).catch(error=>console.warn('SETCA: no se pudo compartir el lanzamiento',error));
   try{ if(typeof __navRecordMissile === 'function') __navRecordMissile(missile, true); }catch(_){ }
   try{ if(document.getElementById('navReport') && document.getElementById('navReport').style.display==='block' && typeof renderNavReport === 'function') renderNavReport(false); }catch(_){ }
   try{ if(typeof __setcaMarkSyncStaged === 'function') __setcaMarkSyncStaged(missile, (__SETCA_SYNC_STAGING && __SETCA_SYNC_STAGING.missileAddMs) || 900); }catch(_){ }
@@ -17115,7 +17292,7 @@ function __SETCA_finishGlobalGtcReplica(missile, result, reason){
   return true;
 }
 function __SETCA_finalizeLocalGtcOutcome(missile, result, reason, target){
-  if(!__setcaIsLocalGtcAnimation(missile) || missile.__gtcOutcomeSubmitted) return false;
+  if((!__setcaIsLocalGtcAnimation(missile) && !missile.globalAirLaunch) || missile.__gtcOutcomeSubmitted) return false;
   if(missile.__setcaGlobalGtcReplica === true){
     missile.__gtcOutcomeSubmitted = true;
     return true;
@@ -17130,8 +17307,8 @@ function __SETCA_finalizeLocalGtcOutcome(missile, result, reason, target){
     launcherName:String(missile.launcherName || missile.launcher || ''),
     targetId:String(missile.tgt || (target && target.id) || ''),
     targetName:String(missile.targetName || (target && target.name) || missile.tgt || 'BLANCO'),
-    x:Number.isFinite(+(target && target.x)) ? +(target && target.x) : (Number.isFinite(+missile.x) ? +missile.x : 0),
-    y:Number.isFinite(+(target && target.y)) ? +(target && target.y) : (Number.isFinite(+missile.y) ? +missile.y : 0),
+    x:result==='hit' && target && Number.isFinite(+target.x) ? +target.x : (Number.isFinite(+missile.x) ? +missile.x : 0),
+    y:result==='hit' && target && Number.isFinite(+target.y) ? +target.y : (Number.isFinite(+missile.y) ? +missile.y : 0),
     completedAt:Date.now(),
     samDualLaunch:(missile.samDualLaunch && typeof missile.samDualLaunch === 'object') ? missile.samDualLaunch : null
   };
@@ -17152,7 +17329,8 @@ function __SETCA_finalizeLocalGtcOutcome(missile, result, reason, target){
           missileId:payload.missileId,
           missileName:payload.missileName,
           launcherName:payload.launcherName,
-          launcherType:'gtc',
+          launcherType:missile.launcherType==='plane'?'plane':'gtc',
+          targetKind:missile.tgtType==='gtc'?'gtc':'plane',
           targetId:payload.targetId,
           targetName:payload.targetName,
           ts:payload.completedAt,
@@ -17197,12 +17375,14 @@ try{ window.__setcaPruneConsumedMissiles = __setcaPruneConsumedMissiles; }catch(
 function updateMissiles(dt, options={}){
   const __localGtcOnly = !!(options && options.localGtcOnly);
   const __excludeGtc = !!(options && options.excludeGtc);
+  const __airReplicaOnly=!!options.airReplicaOnly;
   let __impactChanged = false;
   let __gtcImpactChanged = false;
   let __gtcHitChanged = false;
   let __nonGtcImpactChanged = false;
   st.missiles.forEach(m=>{
     const __isGtcMissile = __setcaIsLocalGtcAnimation(m);
+    if(__airReplicaOnly){if(__isGtcMissile)return;m.__setcaGlobalGtcReplica=true;}
     if(__localGtcOnly && !__isGtcMissile) return;
     if(__excludeGtc && __isGtcMissile) return;
     if(m.status!=='fly') return;
@@ -17219,11 +17399,11 @@ function updateMissiles(dt, options={}){
     if(__expiredByRange || __expiredByTime){
       const reason = __expiredByRange ? 'range' : 'time';
       if(__SETCA_finishGlobalGtcReplica(m, 'miss', reason)) return;
-      if(__isGtcMissile){
+      if(__isGtcMissile||m.globalAirLaunch){
         __registerMissileMiss(m, reason);
         __SETCA_finalizeLocalGtcOutcome(m, 'miss', reason, T);
         __impactChanged = true;
-        __gtcImpactChanged = true;
+        if(__isGtcMissile)__gtcImpactChanged = true;else __nonGtcImpactChanged=true;
       }
       m.status = reason === 'range' ? 'oor' : 'expired';
       m.consumedAt = Date.now();
@@ -17333,11 +17513,11 @@ function updateMissiles(dt, options={}){
       const reason = (altitudeBlocked || m.outOfAlt) ? 'alt' : 'range';
       if(__SETCA_finishGlobalGtcReplica(m, 'miss', reason)) return;
       try{ logEvent(`FALLA/ERROR: ${(m.name||'MISIL')} no alcanzó a ${(m.targetName || (TRef ? __entityName(TRef, m.tgt) : m.tgt) || 'BLANCO')} (${reason === 'alt' ? 'fuera de altura' : 'fuera de alcance'})`); }catch(_){ }
-      if(String(m.launcherType || '').toLowerCase() === 'gtc'){
+      if(String(m.launcherType || '').toLowerCase() === 'gtc'||m.globalAirLaunch){
         __registerMissileMiss(m, reason);
         __SETCA_finalizeLocalGtcOutcome(m, 'miss', reason, T);
         __impactChanged = true;
-        __gtcImpactChanged = true;
+        if(__isGtcMissile)__gtcImpactChanged = true;else __nonGtcImpactChanged=true;
       }
       m.status='oor';
       m.consumedAt = Date.now();
@@ -20753,6 +20933,7 @@ function __SETCA_collectRadarWarnings(){
     const signalLevel=distance<=1.5?5:(distance<=4?4:(distance<=12?3:(distance<=30?2:1)));
     const signalPercent=Math.max(12,Math.min(100,Math.round((signalLevel/5)*100)));
     const sourceType=launcherType==='gtc'||launcherType==='ground'?'G':'A';
+    if(sourceType==='G' && !m.__groundOriginRecorded) window.__SETCA_recordGroundLaunch?.(m);
     const normalizedBearing=(Math.round(Number(bearing)||0)%360+360)%360;
     const group=ensureGroup(target);
     const bearingKey=`${String(normalizedBearing).padStart(3,'0')}:${sourceType}`;
@@ -22243,6 +22424,17 @@ function __SETCA_publishAuthoritativeTick(){
 }
 let __SETCA_EXCS_PUBLISH_ACC=0;
 let __SETCA_NAV_RECORD_ACC=0;
+function __SETCA_advanceReplicaMotion(elapsed,step=.05){
+  // Un fotograma lento no reduce la velocidad de la simulación. Recuperar
+  // hasta un segundo en pasos pequeños, sin saltar físicamente la aeronave.
+  let remaining=Math.min(1,Math.max(0,Number(elapsed)||0));
+  const quantum=Math.max(.01,Math.min(.1,Number(step)||.05));
+  while(remaining>1e-6){
+    const dt=Math.min(quantum,remaining);remaining-=dt;
+    st.planes.forEach(p=>__SETCA_stepReplicaPlane(p,dt));
+    updateMissiles(dt,{airReplicaOnly:true});
+  }
+}
 function loop(ts){
   // Conservar el siguiente fotograma incluso si un elemento importado falla al pintar.
   requestAnimationFrame(loop);
@@ -22276,7 +22468,7 @@ function loop(ts){
     __SETCA_AUTH_TICK_ACC = Math.min(3, __SETCA_AUTH_TICK_ACC + Math.max(0, dt));
     let __setcaDidAuthTick = false;
     let __setcaTickGuard = 0;
-    while(__SETCA_AUTH_TICK_ACC >= simStep && __setcaTickGuard < (excsSession?6:8)){
+    while(__SETCA_AUTH_TICK_ACC >= simStep && __setcaTickGuard < (excsSession?20:8)){
       __SETCA_AUTH_TICK_ACC -= simStep;
       __setcaTickGuard++;
       __SETCA_AUTH_TICK_SEQ++;
@@ -22310,8 +22502,7 @@ function loop(ts){
     __SETCA_AUTH_TICK_ACC = 0;
     __SETCA_AUTH_SENSOR_ACC = 0;
     if(window.__SETCA_replicaMotionRunning){
-      const replicaDt=Math.min(0.25,Math.max(0,dt));
-      st.planes.forEach(p=>__SETCA_stepReplicaPlane(p,replicaDt));
+      __SETCA_advanceReplicaMotion(dt,simStep);
     }
     updatePairs();
   }else{
@@ -22395,6 +22586,7 @@ try{
     if(window.__dbOverlayItems) window.__dbOverlayItems.length = 0;
     __SETCA_drawFakePlots();
     if(typeof drawSpiderWeb === 'function') drawSpiderWeb();
+    __SETCA_drawAircraftLockLines();
     st.planes.forEach(p=>{ if(window.__SETCA_canRenderPlane && window.__SETCA_canRenderPlane(p)) drawPlane(p); });
     drawPairs(); drawMissiles(); drawShapes();
     if(typeof window.__renderDbOverlay === 'function') window.__renderDbOverlay();
@@ -23490,7 +23682,7 @@ requestAnimationFrame(()=>{ repaintPlanesList(); repaintNav(); repaintStudent();
         safeJson(p.fail||{}), q(p.payloadMax,0)
       ] : null);
       const missiles = (Array.isArray(st.missiles) ? st.missiles : [])
-        .filter(m=>!(window.__SETCA_isLocalGtcMissile && window.__SETCA_isLocalGtcMissile(m)))
+        .filter(m=>!m.globalAirLaunch&&!(window.__SETCA_isLocalGtcMissile && window.__SETCA_isLocalGtcMissile(m)))
         .map(m=>m ? [String(m.id||''), String(m.status||''), String(m.targetId||m.target||'')] : null);
       return JSON.stringify({
         planes,
@@ -23703,8 +23895,8 @@ requestAnimationFrame(()=>{ repaintPlanesList(); repaintNav(); repaintStudent();
     try{ if(typeof draw === 'function') draw(); }catch(_){ }
   }, __SETCA_SYNC_REFRESH_MS);
 
-// Enviar un primer estado al cargar
-  setTimeout(()=>scheduleSync(300),1200);
+// Entrar lee la misión existente. Solo las acciones de edición publican cambios;
+// un temporizador de arranque no debe volver a enviar toda la escena.
 </script>
 <!-- === SETCA Enhancements Patch (Alumno + Emparejamientos + Pinch Zoom + Título) === -->
 <script>
@@ -26719,7 +26911,7 @@ document.addEventListener('keydown', (ev)=>{
     <div class="setca-gate-head">
       <div>
         <div class="setca-gate-kicker-row"><button type="button" id="setcaGodDot" class="setca-god-dot" aria-label="Abrir ADMINISTRATOR" title="ADMINISTRATOR">A</button><div class="setca-gate-kicker">Acceso inicial obligatorio</div></div>
-        <h2 id="gateHeading">SETCA 41</h2>
+        <h2 id="gateHeading">SETCA 41.3</h2>
         <p id="gateDescription" hidden></p>
       </div>
       <div class="setca-gate-badge-wrap"><div id="setcaGateRoomBadge" class="setca-gate-badge">SIN SALA</div></div>
@@ -29767,7 +29959,51 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
   let odiBeTargetPlaneId = null;
   let arrivalSelection = null;
   let refuelSelection = null;
-  let refuelPickMouseDown = false;
+  let aircraftPickMouseDown = false;
+  let weaponDrag = null,weaponCueTimer=null;
+
+  function weaponGestureCue(message,temporary=false){
+    let cue=document.getElementById('setcaWeaponPickCue');
+    if(!cue){cue=document.createElement('div');cue.id='setcaWeaponPickCue';cue.setAttribute('role','status');document.body.appendChild(cue);}
+    if(weaponCueTimer)clearTimeout(weaponCueTimer);
+    cue.textContent=message;cue.style.display='flex';
+    if(temporary)weaponCueTimer=setTimeout(()=>{if(!weaponDrag)cue.style.display='none';},2500);
+  }
+  function stopWeaponGesture(){
+    weaponDrag=null;document.body.classList.remove('setca-weapon-pick');
+    const guide=document.getElementById('setcaWeaponDragGuide');if(guide)guide.style.display='none';
+    const cue=document.getElementById('setcaWeaponPickCue');if(cue)cue.style.display='none';
+  }
+  function weaponTargetAtClient(launcher,clientX,clientY){
+    const rect=cvs.getBoundingClientRect(),px=clientX-rect.left,py=clientY-rect.top;
+    if(px<0||py<0||px>rect.width||py>rect.height)return null;
+    let best=null,distance=planePickThresholdPx();
+    const consider=(entity,kind)=>{
+      const visual=kind==='plane'&&window.__SETCA_interpolatedPlane?window.__SETCA_interpolatedPlane(entity):entity;
+      const point=toScreen(visual.x,visual.y),d=Math.hypot(point.x-px,point.y-py);
+      if(d<=distance){best={entity,kind};distance=d;}
+    };
+    for(const p of st.planes||[])if(p&&p.id!==launcher.id&&!p._hit&&isPlaneVisibleToCurrentRole(p))consider(p,'plane');
+    for(const u of st.gtc||[])if(u&&!u._hit&&__SETCA_canAcquireGroundTarget(u,launcher))consider(u,'gtc');
+    return best;
+  }
+  function updateWeaponGesture(clientX,clientY){
+    if(!weaponDrag)return;
+    const p=(st.planes||[]).find(p=>p.id===weaponDrag.planeId);if(!p){stopWeaponGesture();return;}
+    let guide=document.getElementById('setcaWeaponDragGuide');
+    if(!guide){
+      guide=document.createElementNS('http://www.w3.org/2000/svg','svg');guide.id='setcaWeaponDragGuide';
+      guide.style.cssText='position:fixed;inset:0;width:100%;height:100%;z-index:10042;pointer-events:none';
+      guide.innerHTML='<line stroke="#ffd84d" stroke-width="2" stroke-dasharray="6 4"/><circle r="7" fill="none" stroke="#ffd84d" stroke-width="2"/>';
+      document.body.appendChild(guide);
+    }
+    const visual=window.__SETCA_interpolatedPlane?window.__SETCA_interpolatedPlane(p):p;
+    const point=toScreen(visual.x,visual.y),rect=cvs.getBoundingClientRect(),line=guide.querySelector('line'),circle=guide.querySelector('circle');
+    for(const [key,value]of Object.entries({x1:rect.left+point.x,y1:rect.top+point.y,x2:clientX,y2:clientY}))line.setAttribute(key,value);
+    circle.setAttribute('cx',clientX);circle.setAttribute('cy',clientY);guide.style.display='block';
+    const target=weaponTargetAtClient(p,clientX,clientY);
+    weaponGestureCue(target?`LOCK ${p.name||p.id} → ${target.kind==='plane'?window.__SETCA_contactView(target.entity).name:target.entity.name||target.entity.id}`:'LOCK · arrastra hasta el objetivo · ESC cancelar');
+  }
 
   function isPlanningAircraftContext(){
     try{
@@ -30046,29 +30282,30 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
         #setcaPlaneBeCtx{
           position:fixed; z-index:10040; width:440px; max-width:calc(100vw - 16px); display:none;
           max-height:calc(100vh - 20px);overflow-y:auto;
-          box-sizing:border-box; padding:10px;
+          box-sizing:border-box; padding:8px;
           background:#11151a; color:#f4f7fa;
           border:1px solid #4b5661; border-radius:8px;
           box-shadow:0 12px 32px rgba(0,0,0,.55);
           font:12px/1.25 system-ui,Segoe UI,Roboto,Arial,sans-serif;
         }
         #setcaPlaneBeCtx .beCtxHdr{
-          min-height:22px; padding:2px 2px 8px; margin-bottom:8px;
-          color:#ffd84d; border-bottom:1px solid #343c44;
+          min-height:22px; padding:2px; margin:0;flex:1;min-width:0;
+          color:#ffd84d;
           font-size:13px; font-weight:750; line-height:1.25;
           white-space:nowrap; overflow:hidden; text-overflow:ellipsis;
         }
         #setcaPlaneBeCtx .ctxGrid{
-          display:flex; flex-direction:column; gap:8px;
+          display:flex; flex-direction:column; gap:6px;
         }
-        #setcaPlaneBeCtx .ctxRow{display:grid; gap:8px 10px; min-width:0;}
+        #setcaPlaneBeCtx .ctxRow{display:grid; gap:6px 8px; min-width:0;}
+        #setcaPlaneBeCtx .ctxHeaderRow{display:flex;align-items:center;gap:8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid #343c44;}
+        #setcaPlaneBeCtx .ctxHeaderRow .ctxDeletePlane{width:auto;flex:none;min-height:26px;}
         #setcaPlaneBeCtx .ctxCols2{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
         #setcaPlaneBeCtx .ctxCols3{grid-template-columns:minmax(0,1fr) 74px minmax(0,1.35fr);}
         #setcaPlaneBeCtx .ctxCols1{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
         #setcaPlaneBeCtx .ctxCols1.ctxFull{grid-template-columns:minmax(0,1fr);}
         #setcaPlaneBeCtx .ctxFld{ display:flex; min-width:0; flex-direction:column; gap:4px; }
         #setcaPlaneBeCtx .ctxFld.full{ grid-column:1 / -1; }
-        #setcaPlaneBeCtx .ctxRoleStack{ display:flex; min-width:0; flex-direction:column; gap:6px; }
         #setcaPlaneBeCtx .ctxHidden{ display:none !important; }
         #setcaPlaneBeCtx .ctxLbl{
           color:#b9c5cf; font-size:10px; font-weight:700; line-height:1.15;
@@ -30076,7 +30313,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
         }
         #setcaPlaneBeCtx input,
         #setcaPlaneBeCtx select{
-          width:100%; min-width:0; height:34px; box-sizing:border-box;
+          width:100%; min-width:0; height:30px; box-sizing:border-box;
           border:1px solid #4b5661; border-radius:5px;
           background:#1b2229 !important; color:#f7f9fb !important;
           padding:6px 8px; font:600 12px/1.2 system-ui,Segoe UI,Roboto,Arial,sans-serif;
@@ -30102,10 +30339,10 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
         #setcaPlaneBeCtx .ctxResource.is-caution .ctxResourceBar i{background:#facc15;}
         #setcaPlaneBeCtx .ctxResource.is-critical .ctxResourceBar i{background:#ef4444;}
         #setcaPlaneBeCtx .ctxFoot{
-          display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:10px;
+          display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin-top:6px;
         }
         #setcaPlaneBeCtx .ctxProcedureRow{
-          display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-top:10px;
+          display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin-top:6px;
         }
         #setcaPlaneBeCtx .ctxProcedureRow.ctxHidden{ display:none !important; }
         #setcaPlaneBeCtx .ctxProcedureRow button{
@@ -30162,7 +30399,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
         #setcaPlaneBeCtx .ctxHint{
           margin-top:7px; color:#8fa0ad; font-size:10px; line-height:1.2; text-align:right;
         }
-        #setcaArrivalPickCue,#setcaRefuelPickCue{
+        #setcaArrivalPickCue,#setcaRefuelPickCue,#setcaWeaponPickCue{
           position:fixed; z-index:10045; left:50%; top:54px; transform:translateX(-50%);
           display:none; align-items:center; justify-content:center;
           max-width:calc(100vw - 24px); min-height:32px; box-sizing:border-box;
@@ -30171,7 +30408,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
           padding:7px 12px; font:800 11px/1.2 system-ui,Segoe UI,Roboto,Arial,sans-serif;
           pointer-events:none;
         }
-        body.setca-arrival-pick #radar,body.setca-refuel-pick #radar{ cursor:crosshair !important; }
+        body.setca-arrival-pick #radar,body.setca-refuel-pick #radar,body.setca-weapon-pick #radar{ cursor:crosshair !important; }
         #setcaPlaneAarTankBars .aarTankRow{margin-top:8px;}
         @media (max-width:440px){
           #setcaPlaneBeCtx{ width:calc(100vw - 16px); padding:8px; }
@@ -30188,7 +30425,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
       menu = document.createElement('div');
       menu.id = 'setcaPlaneBeCtx';
       menu.innerHTML = `
-        <div class="beCtxHdr" id="setcaPlaneBeCtxHdr">Aeronave</div>
+        <div class="ctxHeaderRow"><div class="beCtxHdr" id="setcaPlaneBeCtxHdr">Aeronave</div><button id="setcaPlaneCtxDelete" class="ctxDeletePlane ctxHidden" type="button" data-act="delete" title="Eliminar aeronave">ELIMINAR</button></div>
         <div class="ctxGrid">
           <div class="ctxRow ctxCols2">
             <label class="ctxFld">
@@ -30220,30 +30457,21 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
               <input id="setcaPlaneCtxHdg" type="text" inputmode="numeric" maxlength="3" placeholder="000">
             </label>
           </div>
-          <div class="ctxRow ctxCols1">
+          <div class="ctxRow ctxCols2">
             <label class="ctxFld">
               <span class="ctxLbl">GIRO &deg;/S</span>
               <input id="setcaPlaneCtxTurn" type="number" min="0" step="0.1">
             </label>
-          </div>
-          <div class="ctxRow ctxCols2">
             <label class="ctxFld">
               <span class="ctxLbl">TIPO</span>
               <input id="setcaPlaneCtxTipo" type="text" maxlength="40" placeholder="Tipo">
             </label>
-            <div class="ctxRoleStack">
-              <button id="setcaPlaneCtxDelete" class="ctxDeletePlane ctxHidden" type="button" data-act="delete">ELIMINAR AERONAVE</button>
+          </div>
+          <div class="ctxRow ctxCols2">
               <label class="ctxFld">
                 <span class="ctxLbl">ROL</span>
                 <select id="setcaPlaneCtxRole">${getPlaneRoleOptionsHtml('Neutral')}</select>
               </label>
-            </div>
-          </div>
-          <div class="ctxRow ctxCols2">
-            <label class="ctxFld">
-              <span class="ctxLbl">OBJETIVO</span>
-              <select id="setcaPlaneCtxTarget"></select>
-            </label>
             <label class="ctxFld">
               <span class="ctxLbl">PAYLOAD</span>
               <select id="setcaPlaneCtxMissile">
@@ -30332,7 +30560,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
           if(t.value !== v) t.value = v;
         }
         menu.dataset.setcaDraftDirty = '1';
-        if((t.id === 'setcaPlaneCtxTarget' || t.id === 'setcaPlaneCtxMissile') && getTargetPlane()) refreshMenuWeaponControls(getTargetPlane());
+        if(t.id === 'setcaPlaneCtxMissile' && getTargetPlane()) refreshMenuWeaponControls(getTargetPlane());
       }, true);
       menu.addEventListener('input', (e)=>{
         const t = e.target;
@@ -30392,12 +30620,6 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     }).join('');
     sel.value = list.some(d => String(d.id) === cur) ? cur : '';
   }
-  function fillTargetOptions(sel, p){
-    if(!sel || !p) return;
-    const cur = String((p && p.targetId) || '');
-    sel.innerHTML = buildGlobalTargetOptions(p.id, 'Sin objetivo');
-    sel.value = getGlobalTargetEntries(p.id).some(x => String(x.id) === cur) ? cur : '';
-  }
   function setMenuAar(tankCount,autoOnly=false){
     const p=getTargetPlane(),access=window.__setcaAccess||{};
     if(!p || !window.__SETCA_isOwnTeam(p) || !__SETCA_aarKind(p) ||
@@ -30426,7 +30648,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     if(!own){m.querySelector('#setcaPlaneAarPanel')?.classList.add('ctxHidden');return;}
     const aarKind=__SETCA_aarKind(live);
     const aarPanel=m.querySelector('#setcaPlaneAarPanel'),aarButton=m.querySelector('[data-act="aar"]');
-    if(aarPanel) aarPanel.classList.toggle('ctxHidden',!aarKind);
+    if(aarPanel) aarPanel.classList.toggle('ctxHidden',!aarKind || (aarKind==='receiver'&&!live.aarEnabled));
     if(aarButton){
       aarButton.classList.toggle('ctxHidden',!aarKind);
       aarButton.textContent=live.aarEnabled?'CANCEL REFUEL':'REFUEL';
@@ -30494,11 +30716,10 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
   function refreshMenuWeaponControls(p){
     if(!p) return;
     const m = ensureMenu();
-    const targetSel = m.querySelector('#setcaPlaneCtxTarget');
     const missileSel = m.querySelector('#setcaPlaneCtxMissile');
     const lockBtn = m.querySelector('button[data-act="lock"]');
     const fireBtn = m.querySelector('button[data-act="fire"]');
-    const targetId = String(targetSel && targetSel.value || p.targetId || '');
+    const targetId = String(p.targetId || '');
     const missileType = String(missileSel && missileSel.value || p.ctxMissileType || 'AMRAAM');
     const planning = isPlanningAircraftContext();
     const enemyContact = !window.__SETCA_isOwnTeam(p);
@@ -30513,7 +30734,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
       lockBtn.classList.toggle('is-acquiring',state === 'acquiring');
       lockBtn.classList.toggle('is-locked',state === 'locked');
       lockBtn.textContent = state === 'locked' ? 'UNLOCK · LOCKED' : (state === 'acquiring' ? 'CANCEL LOCK' : 'LOCK');
-      lockBtn.title = planning ? 'Planning Tool: sin enganches reales.' : (state === 'none' ? 'Iniciar adquisición radar del objetivo.' : 'Cancelar el enganche actual.');
+      lockBtn.title = planning ? 'Planning Tool: sin enganches reales.' : (state === 'none' ? 'L + arrastra desde la aeronave hasta el objetivo.' : 'Cancelar el enganche actual.');
     }
     if(fireBtn){
       fireBtn.disabled = planning || enemyContact || payload.remaining<=0 || !validation.ok;
@@ -30527,9 +30748,8 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     const p = getTargetPlane();
     if(!p || !window.__SETCA_isOwnTeam(p)) return false;
     const m = ensureMenu();
-    const targetSel = m.querySelector('#setcaPlaneCtxTarget');
     const missileSel = m.querySelector('#setcaPlaneCtxMissile');
-    const targetId = String(targetSel && targetSel.value || p.targetId || '');
+    const targetId = String(p.targetId || '');
     const missileType = String(missileSel && missileSel.value || p.ctxMissileType || 'AMRAAM');
     if(!targetId){ alert('Seleccione objetivo antes de ejecutar LOCK.'); return false; }
     const state = window.__SETCA_aircraftWeaponLockState ? window.__SETCA_aircraftWeaponLockState(p,targetId,missileType) : 'none';
@@ -30553,9 +30773,8 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     if(!p) return false;
     if(!window.__SETCA_isOwnTeam(p)) return false;
     const m = ensureMenu();
-    const targetSel = m.querySelector('#setcaPlaneCtxTarget');
     const missileSel = m.querySelector('#setcaPlaneCtxMissile');
-    const tgtVal = String(targetSel && targetSel.value || p.targetId || '');
+    const tgtVal = String(p.targetId || '');
     const missileType = String(missileSel && missileSel.value || p.ctxMissileType || 'AMRAAM');
     if(!tgtVal){
       alert('Seleccione objetivo');
@@ -30570,7 +30789,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     const launched = launch(p.id, tgtVal, missileType);
     if(launched !== true){ refreshMenuWeaponControls(p); return false; }
     try{ repaintAll(); }catch(_){ }
-    try{ pushSync(); }catch(_){ }
+    try{ if(!window.__SETCA_publishGlobalAircraftLaunch)pushSync(); }catch(_){ }
     refreshMenuWeaponControls(p);
     return true;
   }
@@ -30589,7 +30808,6 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     const tipoIn = m.querySelector('#setcaPlaneCtxTipo');
     const roleSel = m.querySelector('#setcaPlaneCtxRole');
     const iffIn = m.querySelector('#setcaPlaneCtxIFF');
-    const targetSel = m.querySelector('#setcaPlaneCtxTarget');
     const missileSel = m.querySelector('#setcaPlaneCtxMissile');
     const deleteBtn = m.querySelector('#setcaPlaneCtxDelete');
     const procedureRow = m.querySelector('#setcaPlaneProcedureRow');
@@ -30606,7 +30824,6 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     if(hdr) hdr.textContent = enemyContact ? `CLASIFICACIÓN DE CONTACTO · ${p.name}` : `CONTROL DE AERONAVE · ${p.name||p.id} · ${window.__SETCA_teamLabel(p.team)}${be ? ` · BE:${be.name||be.id}` : ''}`;
     if(hdr && procedureLabel) hdr.textContent += ` Â· ${procedureLabel}`;
     fillBeOptions(beSel, p);
-    fillTargetOptions(targetSel, p);
     if(altIn) altIn.value = String(altToUi(p));
     updateSpeedMenuPresentation(m, p);
     if(hdgIn){
@@ -30694,7 +30911,6 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     const tipoIn = m.querySelector('#setcaPlaneCtxTipo');
     const roleSel = m.querySelector('#setcaPlaneCtxRole');
     const iffIn = m.querySelector('#setcaPlaneCtxIFF');
-    const targetSel = m.querySelector('#setcaPlaneCtxTarget');
     const missileSel = m.querySelector('#setcaPlaneCtxMissile');
 
     const altVal = Number(altIn && altIn.value);
@@ -30712,7 +30928,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     const tipoVal = String(tipoIn && tipoIn.value || '').trim();
     const roleVal = normalizePlaneRole(String(roleSel && roleSel.value || 'Neutral'));
     const iffVal = sanitizeXpdr(iffIn && iffIn.value || '');
-    const tgtVal = String(targetSel && targetSel.value || '');
+    const tgtVal = String(p.targetId || '');
     const beVal = String(beSel && beSel.value || '');
     const missileVal = String(missileSel && missileSel.value || 'AMRAAM');
     const edited=input=>!!input && String(input.value||'')!==String(input.dataset.setcaInitialValue||'');
@@ -30827,10 +31043,35 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
   window.__SETCA_openAircraftContextMenuAt = openAircraftContextAt;
 
   document.addEventListener('mousedown',(e)=>{
-    if(!refuelSelection){refuelPickMouseDown=false;return;}
-    if(e.button===2){refuelPickMouseDown=false;consume(e);stopRefuelSelection();return;}
+    if(e.button!==0||e.target!==cvs||!gtcKeyL||refuelSelection||arrivalSelection||isPlanningAircraftContext()||!canOpenAircraftContextMenu()||window.__SETCA_isObserverReadOnly?.())return;
+    const p=findPlaneAtClient(e.clientX,e.clientY);
+    if(!p||!window.__SETCA_isOwnTeam(p))return;
+    consume(e);hideMenu();aircraftPickMouseDown=true;
+    weaponDrag={planeId:p.id};st.sel=[p.id];document.body.classList.add('setca-weapon-pick');
+    updateWeaponGesture(e.clientX,e.clientY);
+  },true);
+  document.addEventListener('mousemove',(e)=>{
+    if(!weaponDrag)return;consume(e);updateWeaponGesture(e.clientX,e.clientY);
+  },true);
+  document.addEventListener('mouseup',(e)=>{
+    if(!weaponDrag||e.button!==0)return;
+    consume(e);
+    const p=(st.planes||[]).find(p=>p.id===weaponDrag.planeId),target=p&&weaponTargetAtClient(p,e.clientX,e.clientY);
+    stopWeaponGesture();
+    if(!p||!target)return;
+    const result=__SETCA_beginAircraftWeaponLock(p,target.entity.id,p.ctxMissileType||'AMRAAM');
+    weaponGestureCue(result.ok?`LOCK EN ADQUISICIÓN · ${target.kind==='plane'?window.__SETCA_contactView(target.entity).name:target.entity.name||target.entity.id}`:result.message,true);
+  },true);
+  document.addEventListener('keydown',(e)=>{
+    if(weaponDrag&&e.key==='Escape'){consume(e);stopWeaponGesture();}
+  },true);
+  addEventListener('blur',()=>stopWeaponGesture());
+
+  document.addEventListener('mousedown',(e)=>{
+    if(!refuelSelection){aircraftPickMouseDown=false;return;}
+    if(e.button===2){aircraftPickMouseDown=false;consume(e);stopRefuelSelection();return;}
     if(e.button!==0||e.target!==cvs) return;
-    refuelPickMouseDown=true;
+    aircraftPickMouseDown=true;
     consume(e);
     const p=(st.planes||[]).find(x=>String(x.id)===refuelSelection.planeId);
     const access=window.__setcaAccess||{};
@@ -30845,11 +31086,11 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     stopRefuelSelection();
   },true);
   document.addEventListener('mouseup',(e)=>{
-    if(refuelPickMouseDown&&e.button===0) consume(e);
+    if(aircraftPickMouseDown&&e.button===0) consume(e);
   },true);
   document.addEventListener('click',(e)=>{
-    if(!refuelPickMouseDown||e.target!==cvs) return;
-    consume(e);refuelPickMouseDown=false;
+    if(!aircraftPickMouseDown||e.target!==cvs) return;
+    consume(e);aircraftPickMouseDown=false;
   },true);
   document.addEventListener('keydown',(e)=>{
     if(!refuelSelection||e.key!=='Escape') return;
@@ -31267,6 +31508,8 @@ function gtcLaunchMissile(u, opts={}){
       __setcaLocalGtcAnimation: true
     };
     if(window.__SETCA_prepareMissileLifecycle) window.__SETCA_prepareMissileLifecycle(__setcaLocalMissile);
+    __setcaLocalMissile.launchX=Number(__setcaLocalMissile.x);__setcaLocalMissile.launchY=Number(__setcaLocalMissile.y);
+    window.__SETCA_recordGroundLaunch?.(__setcaLocalMissile);
     st.missiles.push(__setcaLocalMissile);
     try{
       if(window.__SETCA_publishGlobalGtcLaunch){
@@ -31383,27 +31626,8 @@ function gtcSetGroupName(u, name){
   u.groupName = clean || '';
 }
 
-const __SETCA_GTC_LOCAL_NAMES_PREFIX = 'setca_gtc_local_names_v1_';
-function gtcLocalNamesKey(){
-  try{ return __SETCA_GTC_LOCAL_NAMES_PREFIX + ((location.hash || '#sala-default').replace(/^#/, '') || 'sala-default'); }catch(_){ return __SETCA_GTC_LOCAL_NAMES_PREFIX + 'sala-default'; }
-}
-function gtcReadLocalNames(){ try{ return JSON.parse(localStorage.getItem(gtcLocalNamesKey()) || '{}') || {}; }catch(_){ return {}; } }
-function gtcSetLocalName(id, name){
-  const key = String(id || ''); if(!key) return;
-  const map = gtcReadLocalNames();
-  const clean = String(name || '').trim();
-  if(clean) map[key] = clean; else delete map[key];
-  try{ localStorage.setItem(gtcLocalNamesKey(), JSON.stringify(map)); }catch(_){ }
-}
-function gtcIsOdtLocalNameMode(){
-  try{ const a=window.__setcaAccess||{}; return !a.planning && !a.freeplay && String(a.role||'').toLowerCase()==='odt'; }catch(_){ return false; }
-}
 function gtcGetDisplayName(u){
   if(!u) return '';
-  if(gtcIsOdtLocalNameMode()){
-    const local = String(gtcReadLocalNames()[String(u.id||'')] || '').trim();
-    if(local) return local;
-  }
   return String(u.name || u.label || u.id || 'GTC');
 }
 try{ window.__SETCA_getGtcDisplayName = gtcGetDisplayName; }catch(_){ }
@@ -31495,7 +31719,7 @@ function gtcEnsureUniqueNames(units){
 }
 function gtcCommitUniqueName(u, desired){
   if(!u) return '';
-  const clean = String(desired || '').trim().toUpperCase();
+  const clean = String(desired || '').trim().toUpperCase().slice(0,80);
   const peers = (window.st && Array.isArray(st.gtc)) ? st.gtc : [];
   const duplicate = peers.some(other=>other && other !== u && String(other.name || '').trim().toLocaleUpperCase('es') === clean.toLocaleUpperCase('es'));
   if(clean && !duplicate) return clean;
@@ -31582,10 +31806,10 @@ function repaintGTC(){
     const inp = document.createElement('input');
     inp.className = 'ghost focusable gtcNameInput';
     inp.type = 'text';
-    const canEditLocalName = !canManageAssets && gtcIsOdtLocalNameMode();
-    const canEditName = canManageAssets || canEditLocalName;
+    inp.maxLength = 80;
+    const canEditName = canManageAssets || (canUseAssets && window.__SETCA_isOwnTeam(u) && ['odt','samallocator'].includes(String(window.__setcaAccess?.role||'').toLowerCase()));
     inp.value = gtcGetDisplayName(u);
-    inp.title = canManageAssets ? `Cambiar nombre global de ${u.label || (canLaunch ? 'misil' : 'radar')}` : (canEditLocalName ? 'Cambiar nombre local en este puesto ODT' : 'Solo INSTRUCTOR puede editar globalmente el asset');
+    inp.title = canEditName ? 'Nombre compartido en ODT, SAM y ASSETS · confirmar con Enter o al salir' : 'Nombre compartido del asset';
     inp.readOnly = !canEditName;
     inp.disabled = !canEditName;
     badge.title = canEditName ? 'Click para editar el nombre' : badge.title;
@@ -31593,21 +31817,17 @@ function repaintGTC(){
       badge.style.cursor = 'text';
       badge.addEventListener('click', (e)=>{ e.preventDefault(); e.stopPropagation(); inp.focus(); inp.select(); });
     }
-    inp.addEventListener('input', ()=>{
-      const fallback = u.presetKey ? gtcNextNameForPreset(u) : (canLaunch ? `LANZA${idx+1}` : `RADAR${idx+1}`);
-      if(canManageAssets){
-        u.name = String(inp.value || '').trim() || fallback;
-        gtcPersist('soft');
-      }else if(canEditLocalName){
-        gtcSetLocalName(u.id, String(inp.value || '').trim() || String(u.name || fallback));
-      }
-    });
     inp.addEventListener('change', ()=>{
+      if(!canEditName) return;
       const fallback = u.presetKey ? gtcNextNameForPreset(u) : (canLaunch ? `LANZA${idx+1}` : `RADAR${idx+1}`);
       inp.value = String(inp.value || '').trim() || String(u.name || fallback);
-      if(canManageAssets){ u.name = gtcCommitUniqueName(u, inp.value); inp.value = u.name; repaintGTC(); gtcPersist('flush'); }
-      else if(canEditLocalName) gtcSetLocalName(u.id, inp.value);
+      const live=(st.gtc||[]).find(item=>String(item.id)===String(u.id));
+      if(!live || !window.__SETCA_isOwnTeam(live)) return;
+      live.name = gtcCommitUniqueName(live, inp.value); inp.value = live.name; repaintGTC();
+      if(window.__SETCA_publishGtcName) Promise.resolve(window.__SETCA_publishGtcName(live,live.name)).catch(error=>console.warn('SETCA: no se pudo confirmar el nombre del asset',error));
+      else gtcPersist('flush');
     });
+    inp.addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();e.stopPropagation();inp.blur();}});
     const nameField = document.createElement('label');
     nameField.className = 'gtcIdentityField gtcIdentityName';
     const nameCaption = document.createElement('span');
@@ -32720,9 +32940,9 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
   }
   function awacsCoveragePlanes(){
     // showAwacsCoverage solo dibuja el círculo: ocultarlo no apaga el sensor.
-    return sensorSourcePlanes().filter(aw=>hasSensorPosition(aw) && !aw._hit &&
+    return sensorSourcePlanes().filter(aw=>aw && isAwacsPlane(aw) && hasSensorPosition(aw) && !aw._hit &&
       (!window.__SETCA_isOwnTeam || window.__SETCA_isOwnTeam(aw)) &&
-      isAwacsPlane(aw) && aw.awacsCoverage !== false && !isPlaneKillConfirmed(aw));
+      aw.awacsCoverage !== false && !isPlaneKillConfirmed(aw));
   }
   function awacsRangeNm(aw){
     // Horizonte radioeléctrico simplificado (Tierra efectiva 4/3, referencia cota cero).
@@ -32756,12 +32976,14 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
         Number(p.alt) <= ceiling && Math.hypot(Number(p.x)-Number(u.x), Number(p.y)-Number(u.y)) <= radius;
     });
   }
-  function sensorAcquisitionMsForPlane(p){
-    if(!hasSensorPosition(p)) return 20000;
+  function sensorAcquisitionProfileForPlane(p){
+    if(!hasSensorPosition(p)) return {covered:false,acquireMs:20000};
+    let covered=false;
     const seconds=[];
     awacsCoveragePlanes().forEach(aw=>{
       const radius=awacsRangeNm(aw);
       if(radius>0&&Math.hypot(Number(p.x)-Number(aw.x),Number(p.y)-Number(aw.y))<=radius){
+        covered=true;
         const value=Number(aw.sensorAcquireSec);
         if(Number.isFinite(value)&&value>0) seconds.push(value);
       }
@@ -32772,11 +32994,15 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
       const radius=Number(u.covR),ceiling=Number(u.covH),altitude=Number(p.alt);
       if(!(radius>0&&ceiling>0&&Number.isFinite(altitude)&&altitude<=ceiling)) return;
       if(Math.hypot(Number(p.x)-Number(u.x),Number(p.y)-Number(u.y))>radius) return;
+      covered=true;
       const value=Number(u.sensorAcquireSec);
       if(Number.isFinite(value)&&value>0) seconds.push(value);
     });
     const fastest=seconds.length?Math.min(...seconds):20;
-    return Math.max(250,Math.min(120000,fastest*1000));
+    return {covered,acquireMs:Math.max(250,Math.min(120000,fastest*1000))};
+  }
+  function sensorAcquisitionMsForPlane(p){
+    return sensorAcquisitionProfileForPlane(p).acquireMs;
   }
   window.__SETCA_isPlaneInSensorCoverage = function(p){
     return insideAwacsCoverage(p) || insideGroundCoverage(p);
@@ -32824,8 +33050,11 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
     if((window.__setcaAccess || {}).planning && !own){
       return {visible:false, showDataBlock:false, alpha:0, scale:0, phase:'other-team'};
     }
-    const inCoverage = fullVisibility || window.__SETCA_isPlaneInSensorCoverage(p);
-    const acquireMs = fullVisibility ? 0 : sensorAcquisitionMsForPlane(p);
+    // Una pasada calcula cobertura y tiempo: antes se recorrían los mismos
+    // sensores varias veces por contacto y por fotograma.
+    const sensorProfile=fullVisibility?null:sensorAcquisitionProfileForPlane(p);
+    const inCoverage = fullVisibility || sensorProfile.covered;
+    const acquireMs = fullVisibility ? 0 : sensorProfile.acquireMs;
     const faded = fadeUntil > now || ((!(fadeUntil > 0)) && (typeof window.__SETCA_getActiveFadeLost === 'function') ? !!window.__SETCA_getActiveFadeLost(p) : false);
     if(fullVisibility && (!faded || !!(window.__setcaAccess || {}).planning)){
       return {visible:true, showDataBlock:true, alpha:1, scale:1, phase:'track'};
