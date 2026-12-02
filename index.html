@@ -2,11 +2,11 @@
 <!-- SETCA v43.1: fix acceso instructor sala normal -->
 <!-- ESTE SIMULADOR SE ENCUENTRA EN FASE DE PRUEBA - PUEDEN OCURRIR ERRORES DURANTE EL FUNCIONAMIENTO 2.5.2 040326 -->
 <!-- Versión visible: 40.1 → 40.2 → … → 40.9 → 41 → 41.1 → … -->
-<html lang="es" data-setca-version="41.7">
+<html lang="es" data-setca-version="41.9">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>SETCA 41.7</title>
+<title>SETCA 41.9</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
@@ -1537,12 +1537,12 @@
         byClient:__setcaGtcClientId,
         byRole:'default',
         authoritativeAt:now,
-        expiresAt:now + 120000
+        expiresAt:__SETCA_isExcsSharedRoom()?0:now + 120000
       };
       const outcomeRef = ref(db, `rooms/${ROOM_ID}/gtcOutcomes/${id}`);
       await set(outcomeRef, payload);
       try{ set(ref(db, `rooms/${ROOM_ID}/${impact.launcherType==='plane'?'aircraftLaunches':'gtcLaunches'}/${id}`), null); }catch(_){ }
-      setTimeout(()=>{ try{ set(outcomeRef, null); }catch(_){ } }, 120000);
+      if(!__SETCA_isExcsSharedRoom()) setTimeout(()=>{ try{ set(outcomeRef, null); }catch(_){ } }, 120000);
       return true;
     }catch(e){
       console.warn('SETCA compact GTC outcome publish error:', e);
@@ -1579,6 +1579,7 @@
           launcherName:String(event.launcherName || event.launcherId || '').slice(0, 80),
           launcherType:event.launcherType==='plane'?'plane':'gtc',
           targetKind:event.targetKind==='gtc'?'gtc':'plane',
+          targetTeam:String(event.targetTeam||''),
           targetId,
           targetName:String(event.targetName || targetId || 'BLANCO').slice(0, 80),
           ts:Number(event.ts || event.authoritativeAt || Date.now()) || Date.now(),
@@ -2458,8 +2459,9 @@ let __setcaLastAppliedRemoteTs = 0;
         }
         // WHITE es el árbitro autoritativo del combate. Si ya registró un impacto,
         // una instantánea anterior de BLUE/RED no puede resucitar ese blanco.
-        const locallyDestroyedPlaneIds = new Set((white && !force && remoteRole !== 'white' && Array.isArray(st.impactMarks) ? st.impactMarks : [])
-          .filter(mark=>mark && String(mark.type || '').toLowerCase()==='hit' && String(mark.targetId || ''))
+        const locallyDestroyedPlaneIds = new Set((excs ? [].concat(st.impactMarks||[],v.impactMarks||[]) :
+          (white && !force && remoteRole !== 'white' && Array.isArray(st.impactMarks) ? st.impactMarks : []))
+          .filter(mark=>mark && mark.targetKind!=='gtc' && String(mark.type || '').toLowerCase()==='hit' && String(mark.targetId || ''))
           .map(mark=>String(mark.targetId)));
         const remotePlanesRaw = Array.isArray(v.planes) ? v.planes : Object.values(v.planes || {});
         const remotePlanes = locallyDestroyedPlaneIds.size
@@ -2472,7 +2474,7 @@ let __setcaLastAppliedRemoteTs = 0;
           normalize:stripRemoteLocalPlane,
           keepLocal:(p)=>{
             const id = String(p && p.id || '');
-            return !!id && Number(__setcaPendingAircraftFallbackUntil.get(id) || 0) > nowTs;
+            return !!id && !locallyDestroyedPlaneIds.has(id) && Number(__setcaPendingAircraftFallbackUntil.get(id) || 0) > nowTs;
           }
         });
         // Una instantánea grande puede llegar después de la maniobra ligera.
@@ -2708,7 +2710,7 @@ let __setcaLastAppliedRemoteTs = 0;
           prefix:'impact',
           // Los equipos publican órdenes y lanzamientos; solo WHITE consolida el
           // resultado. Conservarlo hasta que su estado autoritativo llegue a Firebase.
-          keepLocal:(white && !force && remoteRole !== 'white') ? (()=>true) : null
+          keepLocal:(excs || (white && !force && remoteRole !== 'white')) ? (()=>true) : null
         });
         impactsChanged = !__setcaSameArrayRefs(st.impactMarks, nextImpacts);
         if(impactsChanged) st.impactMarks = nextImpacts;
@@ -9685,9 +9687,9 @@ body:is([data-setca-role="odi"],[data-setca-role="odico"],[data-setca-role="atc"
 body:is([data-setca-role="odi"],[data-setca-role="odico"],[data-setca-role="atc"],.mode-odi-overlay) #navCards{
   display:none!important;
 }
-/* 5) Menú contextual de avión: secuencia LOCK, LAUNCH y CLOSE */
+/* 5) Menú contextual de avión: LOCK y LAUNCH; CLOSE en cabecera */
 #setcaPlaneBeCtx .ctxFoot{
-  grid-template-columns:repeat(3,minmax(0,1fr))!important;
+  grid-template-columns:repeat(2,minmax(0,1fr))!important;
 }
 #setcaPlaneBeCtx .ctxFoot button[data-act="apply"]{
   display:none!important;
@@ -9740,7 +9742,7 @@ body.setca-v43-7-gal-open:is([data-setca-role="odt"],[data-setca-role="samalloca
   display:block!important;visibility:visible!important;opacity:1!important;
 }
 /* Menú de avión: LOCK obligatorio antes de LAUNCH */
-#setcaPlaneBeCtx .ctxFoot{grid-template-columns:repeat(3,minmax(0,1fr))!important;}
+#setcaPlaneBeCtx .ctxFoot{grid-template-columns:repeat(2,minmax(0,1fr))!important;}
 #setcaPlaneBeCtx button[data-act="apply"]{display:none!important;}
 #setcaPlaneBeCtx:not(.setca-caza-launcher) button[data-act="fire"]{
   opacity:1!important;filter:none!important;cursor:pointer!important;
@@ -17250,6 +17252,7 @@ function launch(launcherId,targetId,type){
     spd:freeLaunch?Math.max(2500,(Number(T.spd)||0)+1):2500,
     tgt:targetId,
     tgtType:(TRef && TRef.kind) || 'plane',
+    targetTeam:window.__SETCA_entityTeam(T),
     targetName:TRef.kind === 'plane' ? window.__SETCA_contactView(T).name : __entityName(TRef, targetId),
     launcher:launcherId,
     launcherType:'plane',
@@ -17282,6 +17285,11 @@ function launch(launcherId,targetId,type){
   logEvent(`LANZAMIENTO: ${L.name} lanzó ${missile.name} a ${__entityName(TRef, targetId)} · PAYLOAD ${L.payloadMissiles}/${L.payloadMax}`);
   return true;
 }
+function __SETCA_canSeeMissileResult(mark){
+  if(!mark) return false;
+  if(window.__SETCA_canSeeOwnedEntity(mark)) return true;
+  return __SETCA_isExcsWeaponExercise() && String(mark.targetTeam||'')===String(window.__SETCA_getCurrentTeam());
+}
 function __registerMissileImpact(target, missile, targetKind='plane'){
   if(!target) return null;
   if(!Array.isArray(st.impactMarks)) st.impactMarks = [];
@@ -17296,6 +17304,8 @@ function __registerMissileImpact(target, missile, targetKind='plane'){
     missileName:String(missile && missile.name || 'MISIL'),
     launcherName:String(missile && missile.launcherName || missile && missile.launcher || ''),
     launcherType:String(missile && missile.launcherType || ''),
+    targetKind,
+    targetTeam:window.__SETCA_entityTeam(target),
     targetId:String(target.id || ''),
     targetName:targetKind === 'plane' ? window.__SETCA_contactView(target).name : String(target.name || ''),
     ts:Date.now()
@@ -17348,6 +17358,10 @@ function __registerMissileMiss(missile, reason='range'){
     by:String(missile.launcher || ''),
     missileId:String(missile.id || ''),
     missileName:String(missile.name || 'MISIL'),
+    launcherName:String(missile.launcherName||missile.launcher||''),
+    launcherType:String(missile.launcherType||''),
+    targetKind:missile.tgtType==='gtc'?'gtc':'plane',
+    targetTeam:String(missile.targetTeam||''),
     targetId:String(missile.tgt || ''),
     targetName:String(missile.targetName || missile.tgt || 'BLANCO'),
     ts:Date.now()
@@ -17409,6 +17423,7 @@ function __SETCA_finalizeLocalGtcOutcome(missile, result, reason, target){
           launcherName:payload.launcherName,
           launcherType:missile.launcherType==='plane'?'plane':'gtc',
           targetKind:missile.tgtType==='gtc'?'gtc':'plane',
+          targetTeam:String(missile.targetTeam||(target&&window.__SETCA_entityTeam(target))||''),
           targetId:payload.targetId,
           targetName:payload.targetName,
           ts:payload.completedAt,
@@ -17698,7 +17713,7 @@ function drawMissiles(){
   st.splashes.forEach(sp=>{sp.t+=1/60;if(!window.__SETCA_canSeeOwnedEntity(sp)) return;const r=(sp.t*60);const s=toScreen(sp.x,sp.y);const pal=(window.__SETCA_isWhiteExcsView&&window.__SETCA_isWhiteExcsView()&&window.__SETCA_excsTeamPalette)?window.__SETCA_excsTeamPalette(sp):null;ctx.save();ctx.globalAlpha=Math.max(0,1-sp.t);ctx.strokeStyle=pal?pal.impact:'rgba(255,100,100,1)';ctx.beginPath();ctx.arc(s.x,s.y,r,0,2*Math.PI);ctx.stroke();ctx.restore();});
   st.splashes=st.splashes.filter(sp=>sp.t<1.2);
   (Array.isArray(st.impactMarks) ? st.impactMarks : []).forEach(mark=>{
-    if(!window.__SETCA_canSeeOwnedEntity(mark)) return;
+    if(!__SETCA_canSeeMissileResult(mark)) return;
     const s = toScreen(mark.x, mark.y);
     ctx.save();
     const __whiteImpactPalette = (window.__SETCA_isWhiteExcsView && window.__SETCA_isWhiteExcsView() && window.__SETCA_excsTeamPalette)
@@ -21358,7 +21373,8 @@ function __reportPlaneRecords(){
     const alts=rec.samples.map(s=>s.alt).filter(Number.isFinite);
     const spds=rec.samples.map(s=>s.spd).filter(Number.isFinite);
     const first=rec.samples[0]||null, last=rec.samples[rec.samples.length-1]||null, p=rec.current;
-    const status=p ? (p._hit?'DERRIBADA':'ACTIVA') : 'FINALIZADA';
+    const destroyed=(st.impactMarks||[]).some(mark=>mark.type==='hit'&&mark.targetKind!=='gtc'&&String(mark.targetId)===String(rec.id));
+    const status=destroyed?'DERRIBADA':p ? (p._hit?'DERRIBADA':'ACTIVA') : 'FINALIZADA';
     const eventRows=(tel.evts||[]).filter(e=>{ const txt=String(e&&e.txt||'').toLowerCase(); return txt.includes(String(rec.id).toLowerCase())||txt.includes(String(rec.name).toLowerCase()); });
     return {...rec,team:window.__SETCA_entityTeam(p||rec.snapshot),role:__reportRole(rec.id),status,kills:__reportNum(p&&p.kills),initialAlt:first?first.alt:null,maxAlt:alts.length?Math.max(...alts):null,minAlt:alts.length?Math.min(...alts):null,finalAlt:p?__reportNum(p.alt):(last?last.alt:null),initialSpd:first?first.spd:null,maxSpd:spds.length?Math.max(...spds):null,minSpd:spds.length?Math.min(...spds):null,finalSpd:p?__reportNum(p.spd):(last?last.spd:null),events:eventRows};
   }).sort((a,b)=>a.name.localeCompare(b.name,'es',{numeric:true,sensitivity:'base'}));
@@ -21376,7 +21392,7 @@ function __reportMissileRecords(){
   Object.entries(logs).forEach(([id,pts])=>{ if(Array.isArray(pts)&&pts.length) ensure(id).logs=pts.slice(); });
   (st.missiles||[]).forEach(m=>{ const rec=ensure(m.id||m.name); rec.active=m; rec.validation=m.samDualLaunch||rec.validation; });
   (st.impactMarks||[]).forEach(mark=>{ const rec=ensure(mark.missileId||mark.id); rec.mark=mark; rec.validation=mark.samDualLaunch||rec.validation; });
-  return Array.from(map.values()).filter(rec=>window.__SETCA_canSeeOwnedEntity(rec.active || rec.mark)).map(rec=>{
+  return Array.from(map.values()).filter(rec=>rec.mark?__SETCA_canSeeMissileResult(rec.mark):window.__SETCA_canSeeOwnedEntity(rec.active)).map(rec=>{
     const a=rec.active||{}, mark=rec.mark||{}, last=rec.logs[rec.logs.length-1]||{}, first=rec.logs[0]||{};
     const isMiss=String(mark.type||'')==='miss', isHit=!!rec.mark&&!isMiss, isActive=!!rec.active&&(!rec.active.status||String(rec.active.status)==='fly');
     const result=isHit?'IMPACTO':(isMiss?'NO IMPACTO':(isActive?'TRAYECTORIA ACTIVA':'SIN REGISTRO'));
@@ -24905,7 +24921,7 @@ requestAnimationFrame(()=>{ repaintPlanesList(); repaintNav(); repaintStudent();
   }
   function buildObserverStats(){
     const planes = Array.isArray(st.planes) ? st.planes.filter(isPlaneVisibleToCurrentRole).map(window.__SETCA_contactView) : [];
-    const impacts = Array.isArray(st.impactMarks) ? st.impactMarks.filter(window.__SETCA_canSeeOwnedEntity) : [];
+    const impacts = Array.isArray(st.impactMarks) ? st.impactMarks.filter(__SETCA_canSeeMissileResult) : [];
     const missiles = Array.isArray(st.missiles) ? st.missiles.filter(window.__SETCA_canSeeOwnedEntity) : [];
     const missileStats = (typeof __normalizeMissileStats === 'function') ? __normalizeMissileStats(st.missileStats) : { aircraft:0, dart:0 };
     const fallbackAir = missiles.filter(m=> String(m && m.launcherType || '').toLowerCase() !== 'gtc').length;
@@ -24917,13 +24933,14 @@ requestAnimationFrame(()=>{ repaintPlanesList(); repaintNav(); repaintStudent();
     });
     const destroyedIds = new Set();
     impacts.forEach(mark=>{
+      if(mark.type!=='hit'||mark.targetKind==='gtc') return;
       const key = String(mark && (mark.targetId || mark.id || ''));
       if(key) destroyedIds.add(key);
     });
     return {
       connected: getObserverConnectedCount(),
       activeAircraft: planes.length,
-      destroyed: destroyedIds.size || impacts.length,
+      destroyed: destroyedIds.size,
       aircraftMissiles: fallbackAir + impacts.filter(m=>String(m.launcherType || '').toLowerCase() !== 'gtc').length,
       dartMissiles: fallbackDart + impacts.filter(m=>String(m.launcherType || '').toLowerCase() === 'gtc').length,
       typeCounts
@@ -27027,7 +27044,7 @@ document.addEventListener('keydown', (ev)=>{
     <div class="setca-gate-head">
       <div>
         <div class="setca-gate-kicker-row"><button type="button" id="setcaGodDot" class="setca-god-dot" aria-label="Abrir ADMINISTRATOR" title="ADMINISTRATOR">A</button><div class="setca-gate-kicker">Acceso inicial obligatorio</div></div>
-        <h2 id="gateHeading">SETCA 41.7</h2>
+        <h2 id="gateHeading">SETCA 41.9</h2>
         <p id="gateDescription" hidden></p>
       </div>
       <div class="setca-gate-badge-wrap"><div id="setcaGateRoomBadge" class="setca-gate-badge">SIN SALA</div></div>
@@ -30415,7 +30432,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
         }
         #setcaPlaneBeCtx .ctxRow{display:grid; gap:6px 8px; min-width:0;}
         #setcaPlaneBeCtx .ctxHeaderRow{display:flex;align-items:center;gap:8px;padding-bottom:6px;margin-bottom:6px;border-bottom:1px solid #343c44;}
-        #setcaPlaneBeCtx .ctxHeaderRow .ctxDeletePlane{width:auto;flex:none;min-height:26px;}
+        #setcaPlaneBeCtx .ctxClosePlane{flex:none;min-height:28px;padding:6px 10px;border:1px solid #687a88;border-radius:5px;background:#25313a;color:#fff;font:750 10px/1.1 system-ui,Segoe UI,Roboto,Arial,sans-serif;cursor:pointer;}
         #setcaPlaneBeCtx .ctxCols2{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
         #setcaPlaneBeCtx .ctxCols3{grid-template-columns:minmax(0,1fr) 74px minmax(0,1.35fr);}
         #setcaPlaneBeCtx .ctxCols1{grid-template-columns:minmax(0,1fr) minmax(0,1fr);}
@@ -30455,7 +30472,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
         #setcaPlaneBeCtx .ctxResource.is-caution .ctxResourceBar i{background:#facc15;}
         #setcaPlaneBeCtx .ctxResource.is-critical .ctxResourceBar i{background:#ef4444;}
         #setcaPlaneBeCtx .ctxFoot{
-          display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:6px; margin-top:6px;
+          display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; margin-top:6px;
         }
         #setcaPlaneBeCtx .ctxProcedureRow{
           display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; margin-top:6px;
@@ -30503,10 +30520,10 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
         }
         #setcaPlaneBeCtx .ctxDeletePlane{
           display:flex !important; align-items:center; justify-content:center;
-          width:100%; min-height:28px; box-sizing:border-box;
+          width:100%; min-height:40px; margin-top:10px; box-sizing:border-box;
           border:1px solid #d55a5a !important; border-radius:5px !important;
           background:#7a2020 !important; color:#fff !important;
-          padding:5px 8px !important; font:750 10px/1.1 system-ui,Segoe UI,Roboto,Arial,sans-serif !important;
+          padding:9px 12px !important; font:800 12px/1.1 system-ui,Segoe UI,Roboto,Arial,sans-serif !important;
           letter-spacing:0 !important; text-transform:uppercase; cursor:pointer;
         }
         #setcaPlaneBeCtx .ctxDeletePlane:hover{ background:#962727 !important; }
@@ -30541,7 +30558,7 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
       menu = document.createElement('div');
       menu.id = 'setcaPlaneBeCtx';
       menu.innerHTML = `
-        <div class="ctxHeaderRow"><div class="beCtxHdr" id="setcaPlaneBeCtxHdr">Aeronave</div><button id="setcaPlaneCtxDelete" class="ctxDeletePlane ctxHidden" type="button" data-act="delete" title="Eliminar aeronave">ELIMINAR</button></div>
+        <div class="ctxHeaderRow"><div class="beCtxHdr" id="setcaPlaneBeCtxHdr">Aeronave</div><button class="ctxClosePlane" type="button" data-act="close" title="Confirmar orden y cerrar">CLOSE</button></div>
         <div class="ctxGrid">
           <div class="ctxRow ctxCols2">
             <label class="ctxFld">
@@ -30633,8 +30650,8 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
         <div class="ctxFoot">
           <button type="button" data-act="lock">LOCK</button>
           <button type="button" data-act="fire">LAUNCH</button>
-          <button type="button" data-act="close">CLOSE</button>
         </div>
+        <button id="setcaPlaneCtxDelete" class="ctxDeletePlane ctxHidden" type="button" data-act="delete" title="Eliminar aeronave con doble confirmación">ELIMINAR AERONAVE</button>
         <div class="ctxHint" id="setcaPlaneCtxHint">Cambios sincronizados</div>
       `;
       document.body.appendChild(menu);
@@ -30711,6 +30728,8 @@ document.querySelectorAll('#pCmdBody .btn').forEach(btn=>{
     const planeId = String(p.id || '');
     if(!planeId) return false;
     const planeName = String(p.name || p.id || 'Aeronave');
+    if(!window.confirm(`¿Estás seguro de eliminar la aeronave "${planeName}"?`)) return false;
+    if(!window.confirm(`Última confirmación: ¿estás seguro de eliminar la aeronave "${planeName}"? Esta acción no se puede deshacer.`)) return false;
     st.planes = st.planes.filter(item=>String(item && item.id || '') !== planeId);
     if(st.roles && Object.prototype.hasOwnProperty.call(st.roles,planeId)) delete st.roles[planeId];
     if(Array.isArray(st.sel)) st.sel = st.sel.filter(id=>String(id || '') !== planeId);
@@ -34288,7 +34307,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
         st.missiles = visibleMissiles(bak.missiles, bak.planes);
         st.gtc = visibleOwned(bak.gtc);
         st.drawings = visibleOwned(bak.drawings);
-        st.impactMarks = visibleOwned(bak.impactMarks);
+        st.impactMarks = (bak.impactMarks||[]).filter(__SETCA_canSeeMissileResult);
         return fn.apply(this, arguments);
       } finally {
         st.planes = bak.planes;
