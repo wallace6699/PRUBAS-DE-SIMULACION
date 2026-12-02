@@ -2,11 +2,11 @@
 <!-- SETCA v43.1: fix acceso instructor sala normal -->
 <!-- ESTE SIMULADOR SE ENCUENTRA EN FASE DE PRUEBA - PUEDEN OCURRIR ERRORES DURANTE EL FUNCIONAMIENTO 2.5.2 040326 -->
 <!-- Versión visible: 40.1 → 40.2 → … → 40.9 → 41 → 41.1 → … -->
-<html lang="es" data-setca-version="41.9">
+<html lang="es" data-setca-version="42.2">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>SETCA 41.9</title>
+<title>SETCA 42.2</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
@@ -51,7 +51,7 @@
   window.__SETCA_excsTeamPalette = function(entity){
     const red = window.__SETCA_entityTeam(entity) === 'red';
     return red ? {
-      team:'red', base:'#ff4d5a', bright:'#fb7185', brightRgb:'251,113,133', text:'#fecdd3', drawing:'#f43f5e', missile:'#e11d48', impact:'#fb7185',
+      team:'red', base:'#ff4d5a', bright:'#fb7185', brightRgb:'251,113,133', text:'#fecdd3', drawing:'#f43f5e', missile:'#fb7185', impact:'#fb7185',
       unitFill:'rgba(159,18,57,0.18)', unitEdge:'rgba(251,113,133,0.82)', unitIcon:'rgba(255,77,90,0.98)', unitText:'rgba(254,205,211,0.98)',
       detectionRgb:'251,113,133', fireRgb:'220,38,38',
       detectionFill:'rgba(244,63,94,0.105)', detectionEdge:'rgba(251,113,133,0.64)', detectionText:'rgba(254,205,211,0.94)',
@@ -59,7 +59,7 @@
       awacsFill:'rgba(225,29,72,0.075)', awacsEdge:'rgba(251,113,133,0.58)', awacsText:'rgba(254,205,211,0.96)',
       link:'rgba(253,164,175,0.62)'
     } : {
-      team:'blue', base:'#38bdf8', bright:'#7dd3fc', brightRgb:'125,211,252', text:'#bae6fd', drawing:'#0ea5e9', missile:'#2563eb', impact:'#60a5fa',
+      team:'blue', base:'#38bdf8', bright:'#7dd3fc', brightRgb:'125,211,252', text:'#bae6fd', drawing:'#0ea5e9', missile:'#7dd3fc', impact:'#60a5fa',
       unitFill:'rgba(14,116,144,0.18)', unitEdge:'rgba(125,211,252,0.82)', unitIcon:'rgba(56,189,248,0.98)', unitText:'rgba(186,230,253,0.98)',
       detectionRgb:'56,189,248', fireRgb:'37,99,235',
       detectionFill:'rgba(14,165,233,0.105)', detectionEdge:'rgba(56,189,248,0.64)', detectionText:'rgba(186,230,253,0.94)',
@@ -3471,6 +3471,10 @@ window.__SETCA_normalizeMissileStats = __normalizeMissileStats;
     opacity:.9;
     pointer-events:none;
   }
+  .missileCard.is-white-view[data-team="blue"]{border-color:#7dd3fc;background:linear-gradient(180deg,#102f47,#091823);}
+  .missileCard.is-white-view[data-team="blue"]::after{background:#7dd3fc;}
+  .missileTeamLabel{font-size:9px;font-weight:900;letter-spacing:.08em;margin-bottom:6px;color:#fb7185;}
+  .missileCard[data-team="blue"] .missileTeamLabel{color:#7dd3fc;}
   .missileTactical{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;align-items:stretch;width:100%;min-width:0}
   .missileDatum{display:grid;align-content:center;min-width:0;padding:1px 9px;border-left:1px solid rgba(248,113,113,.24)}
   .missileDatum:first-child{padding-left:3px;border-left:0}
@@ -4309,6 +4313,7 @@ body[data-setca-role="odi"] #setcaLocalDrawLauncher,
 body[data-setca-role="odico"] #setcaLocalDrawLauncher,
 body[data-setca-role="atc"] #setcaLocalDrawLauncher,
 body[data-setca-role="odt"] #setcaLocalDrawLauncher,
+body.observer-mode #setcaLocalDrawLauncher,
 body.mode-odi-overlay #setcaLocalDrawLauncher,
 body.mode-odt-overlay #setcaLocalDrawLauncher{
   display:inline-flex !important;
@@ -4329,7 +4334,7 @@ body:is(.mode-odi-overlay,.mode-odt-overlay).setca-local-draw-open #pDraw{
   width:clamp(260px, calc(var(--setca-center-w, 100vw) * 0.28), 360px) !important;
   max-height:calc(var(--setca-center-h, 100vh) * 0.42) !important;
 }
-body:is([data-setca-role="odi"],[data-setca-role="odico"],[data-setca-role="atc"],[data-setca-role="odt"],.mode-odi-overlay,.mode-odt-overlay) #pDraw .panel-header h3::after{
+body:is([data-setca-role="odi"],[data-setca-role="odico"],[data-setca-role="atc"],[data-setca-role="odt"],.mode-odi-overlay,.mode-odt-overlay,.observer-mode) #pDraw .panel-header h3::after{
   content:" LOCAL";
   margin-left:6px;
   color:#d8b4fe;
@@ -7125,7 +7130,7 @@ body.setca-gal-final-collapsed:is([data-setca-role="odt"],[data-setca-role="sama
   body.observer-mode #right{
     display:none !important;
   }
-  /* El observador conserva el mapa limpio, pero Radar Warning es universal. */
+  /* El ODR / OBS conserva el mapa limpio, pero Radar Warning es universal. */
   body.observer-mode #right{
     position:fixed !important;
     inset:0 !important;
@@ -7153,11 +7158,23 @@ body.setca-gal-final-collapsed:is([data-setca-role="odt"],[data-setca-role="sama
     border:1px solid rgba(88,255,148,.32) !important;
     backdrop-filter:blur(6px);
   }
+  body.observer-mode.setca-excs-session[data-setca-team="white"] #right > #pAlerts{
+    display:flex !important;position:fixed !important;right:16px !important;
+    bottom:calc(26px + min(220px,31vh)) !important;width:clamp(260px,28vw,360px) !important;
+    max-height:36vh !important;overflow:auto !important;pointer-events:auto !important;background:#10191f !important;
+  }
+  body.observer-mode.setca-local-draw-open #right > #pDraw{
+    display:flex !important;position:fixed !important;right:16px !important;
+    top:calc(var(--setca-header-h, 60px) + 14px) !important;bottom:auto !important;
+    width:clamp(260px,28vw,360px) !important;max-height:65vh !important;
+    overflow:auto !important;pointer-events:auto !important;z-index:60;background:#08100c !important;
+  }
   body.observer-mode header button{
     display:none !important;
   }
   body.observer-mode header #offBtn,
   body.observer-mode header #observerBtn,
+  body.observer-mode header #setcaLocalDrawLauncher,
   body.observer-mode header #exitBtn,
   body.observer-mode header #configBtn{
     display:inline-flex !important;
@@ -7922,6 +7939,7 @@ body.setca-access-locked .app{
 .setca-export-import-row{
   grid-template-columns:repeat(3,minmax(0,1fr));
 }
+body.setca-planning-mode #pPlanes,
 body.setca-planning-mode #start,
 body.setca-planning-mode #pause,
 body.setca-planning-mode #reportPartialBtn,
@@ -9762,7 +9780,7 @@ body.setca-v43-7-gal-open:is([data-setca-role="odt"],[data-setca-role="samalloca
 </style>
 
 <style id="setca-v43-8-nav-map-final-css">
-/* NAV como réplica táctica del mapa/observador */
+/* NAV como réplica táctica del mapa/ODR / OBS */
 #navReport{
   background:linear-gradient(180deg,#07111c 0%,#050b12 100%) !important;
   border:1px solid rgba(125,211,252,.28) !important;
@@ -11052,7 +11070,7 @@ body.setca-modern-ui.setca-excs-session[data-setca-team="red"] header :is(#setca
   <span id="timer" class="timer"></span>
   <button id="alumnoBtn" class="btn focusable" type="button">ODI-CO</button>
   <button id="odtBtn" class="btn focusable" type="button" title="ODT">ODT</button>
-  <button id="observerBtn" class="btn focusable" type="button" title="Vista Observador (solo radar)">OBSERVADOR</button>
+  <button id="observerBtn" class="btn focusable" type="button" title="Vista ODR / OBS: mapa y gráficos locales">ODR / OBS</button>
   <button id="salasBtn" class="btn focusable" type="button">📡 Salas</button>
   <button id="assetConfigBtn" class="btn focusable" type="button" style="display:none" aria-haspopup="dialog" aria-controls="setcaAssetConfigPanel" aria-expanded="false" title="Configurar capacidades de los assets">🔒 CONFIG ASSETS</button>
   <button id="offBtn" class="btn focusable" type="button" title="Salir de SETCA">⏻ OFF</button>
@@ -11146,7 +11164,7 @@ body.setca-modern-ui.setca-excs-session[data-setca-team="red"] header :is(#setca
     <canvas id="radar"></canvas>
     <div id="hud" class="mini"></div>
     <div id="status">FPS: <span id="fps">0</span> • Estado: <span id="simstate">PAUSA</span></div>
-    <section id="observerStatsPanel" aria-live="polite" aria-label="Resumen del observador">
+    <section id="observerStatsPanel" aria-live="polite" aria-label="Resumen del ODR / OBS">
       <div id="observerStatsBody" class="observerStatsBody"></div>
     </section>
   </main>
@@ -12200,11 +12218,19 @@ function __normalizeDrawingScope(d){
   if(d.visibility !== 'local' && d.visibility !== 'global') d.visibility = 'global';
   return d;
 }
+function __SETCA_isOdrObserver(){
+  const access=window.__setcaAccess||{};
+  return String(access.role||document.body.getAttribute('data-setca-role')||'').toLowerCase()==='observer' || !!(window.st&&st.modoObservador);
+}
+function __SETCA_canEditAnalysisDrawing(d){
+  if(!__SETCA_isOdrObserver()) return true;
+  return !!d && d.visibility==='local' && getDrawingCreatorName(d)===getCurrentDrawingCreator();
+}
 function __SETCA_isLocalDrawingWorkstation(){
   try{
     const access = window.__setcaAccess || {};
     const role = String(access.role || document.body.getAttribute('data-setca-role') || '').toLowerCase();
-    return !access.planning && !access.freeplay && (role === 'odi' || role === 'odico' || role === 'atc' || role === 'odt');
+    return !access.planning && !access.freeplay && (role === 'odi' || role === 'odico' || role === 'atc' || role === 'odt' || __SETCA_isOdrObserver());
   }catch(_){ return false; }
 }
 function __SETCA_getDefaultDrawingVisibility(){
@@ -13407,6 +13433,17 @@ function __navRecordMissile(m, force=false, nowTs=null){
     });
     if(pts.length > __NAV_STORE.maxPointsPerTrack){
       pts.splice(0, pts.length - __NAV_STORE.maxPointsPerTrack);
+    }
+  }
+  if(window.__SETCA_isWhiteExcsView?.() && window.st){
+    const logs=st.missileFlightLogs||(st.missileFlightLogs={});
+    const history=logs[m.id]||(logs[m.id]=[]),previous=history[history.length-1];
+    const status=String(m.status||'fly');
+    if(!previous || now-previous.t>=750 || (status!=='fly' && status!==previous.status)){
+      history.push({t:now,team:window.__SETCA_entityTeam(m),launcherType:String(m.launcherType||''),x,y,
+        alt:Number(m.alt)||0,spd:Number(m.spd)||0,travKM:Number(m.travKM)||0,status,name:String(m.name||m.id),
+        targetName:String(m.targetName||m.tgt||''),launcherName:String(m.launcherName||m.launcher||'')});
+      if(history.length>240) history.splice(0,history.length-240);
     }
   }
 }
@@ -15493,7 +15530,6 @@ cvs.addEventListener('mousedown',e=>{
   }
 
   if(e.button===2){ // right button: pan
-    if(window.st && st.modoObservador) return;
     try{ if(window.tool && tool.tool && tool.tool !== 'none') return; }catch(_){ }
     panning=true; cvs.classList.add('panning');
     panStart={x:e.clientX,y:e.clientY}; offStart={x:offX,y:offY};
@@ -18953,7 +18989,7 @@ function drawShapes(){
   st.drawings.forEach(d=>{
     if(!d) return;
     if(!window.__SETCA_canSeeOwnedEntity(d)) return;
-    if(isDrawingHiddenLocal(d.id)) return;
+    if(typeof isDrawingHiddenLocal==='function' && isDrawingHiddenLocal(d.id)) return;
     __normalizeDrawingScope(d);
     try{ if(typeof isDrawingGroupHiddenLocal === 'function' && isDrawingGroupHiddenLocal(getDrawingGroupName(d))) return; }catch(_){ }
     ctx.save();
@@ -19669,7 +19705,7 @@ let __eDown = false;
 addEventListener('keydown', (e)=>{
   if(__isEditableHotkeyTarget(e.target)) return;
   if(e.key==='e' || e.key==='E') __eDown = true;
-  if(!(window.st && window.st.modoObservador) && (e.key==='d' || e.key==='D')) __dDown = true;
+  if(e.key==='d' || e.key==='D') __dDown = true;
 });
 addEventListener('keyup', (e)=>{
   if(e.key==='e' || e.key==='E') __eDown = false;
@@ -20351,6 +20387,7 @@ function showWPal(clientX, clientY){
   }
 
   function showCtx(clientX, clientY, id){
+    if(!__SETCA_canEditAnalysisDrawing(__findDrawingById(id))) return;
     const m = ensureCtxMenu();
     __ctxTargetId = id;
     __ctxOpenAt = {x: clientX, y: clientY};
@@ -20423,11 +20460,11 @@ function showWPal(clientX, clientY){
 
   // Selección precisa por doble click
   cvs.addEventListener('dblclick', (e)=>{
-    if(window.st && window.st.modoObservador) return;
     if(tool && tool.tool && tool.tool !== 'none') return;
     const r = cvs.getBoundingClientRect();
     const px = e.clientX - r.left, py = e.clientY - r.top;
     const hit = pickShapePrecisePx(px, py, SEL_TOL_PX);
+    if(hit && !__SETCA_canEditAnalysisDrawing(__findDrawingById(hit))) return;
     if(hit){
       st.selectedDrawing = hit;
       try{ if(window.__SETCA_setClipboardFocus) window.__SETCA_setClipboardFocus('drawing'); }catch(_){ }
@@ -20462,7 +20499,6 @@ function showWPal(clientX, clientY){
 
   // Menú contextual (click derecho) sobre el gráfico
   cvs.addEventListener('contextmenu', (e)=>{
-    if(window.st && window.st.modoObservador) return;
     if(tool && tool.tool && tool.tool !== 'none') return;
     const r = cvs.getBoundingClientRect();
     const px = e.clientX - r.left, py = e.clientY - r.top;
@@ -20473,6 +20509,7 @@ function showWPal(clientX, clientY){
       ? pickShapePerimeterPrecisePx(px, py, SEL_TOL_PX)
       : pickShapePrecisePx(px, py, SEL_TOL_PX);
     if(!hit){ hidePal(); hideWPal(); hideCtx(); return; }
+    if(!__SETCA_canEditAnalysisDrawing(__findDrawingById(hit))) return;
     e.preventDefault();
     if(e.stopImmediatePropagation) e.stopImmediatePropagation(); else e.stopPropagation();
     st.selectedDrawing = hit;
@@ -20483,7 +20520,6 @@ function showWPal(clientX, clientY){
 
   // D + click/arrastrar para mover gráfico (sin necesidad de preseleccionar)
   cvs.addEventListener('mousedown', (e)=>{
-    if(window.st && window.st.modoObservador) return;
     if(e.button!==0) return;
     if(!__dDown) return;
     if(tool && tool.tool && tool.tool !== 'none') return;
@@ -20494,7 +20530,7 @@ function showWPal(clientX, clientY){
     if(!hit) return;
 
     const d = __findDrawingById(hit);
-    if(!d) return;
+    if(!d || !__SETCA_canEditAnalysisDrawing(d)) return;
     st.selectedDrawing = hit;
     try{ if(window.__SETCA_setClipboardFocus) window.__SETCA_setClipboardFocus('drawing'); }catch(_){ }
     try{ if(window.renderDrawingScopePanel) window.renderDrawingScopePanel(); }catch(_){}
@@ -20578,7 +20614,10 @@ cvs.addEventListener('mousedown',e=>{
   }
 });
 addEventListener('mousemove',e=>{
-  if(window.st && window.st.modoObservador){ draggingPlane=null; draggingDrawing=null; dragStart=null; window.__SETCA_aircraftDragActive=false; window.__SETCA_aircraftDragPlaneId=null; return; }
+  if(window.st && window.st.modoObservador){
+    draggingPlane=null;window.__SETCA_aircraftDragActive=false;window.__SETCA_aircraftDragPlaneId=null;
+    if(draggingDrawing && !__SETCA_canEditAnalysisDrawing(draggingDrawing)){draggingDrawing=null;dragStart=null;}
+  }
   if(draggingDrawing){
   const dx=(e.clientX-dragStart.x)/(zoom*PX_PER_NM), dy=(e.clientY-dragStart.y)/(zoom*PX_PER_NM);
   __translateDrawingGeometry(draggingDrawing, dx, dy);
@@ -20669,7 +20708,6 @@ addEventListener('blur',()=>{
 
   // Polygon, Route and ARWY: click to add vertices, double-click to finish
   cvs.addEventListener('mousedown', e=>{
-    if(window.st && window.st.modoObservador) return;
     if(e.button!==0 || e.altKey) return;
     if(tool.tool==='none') return;
 
@@ -20834,6 +20872,9 @@ function paintAlerts(force=false){
 
   const wrap=$('#missileAlerts');
   if(!wrap) return;
+  const whiteView=!!window.__SETCA_isWhiteExcsView?.();
+  const heading=document.querySelector('#pAlerts .panel-header h3');
+  if(heading) heading.textContent=whiteView?'MISILES · BLUE + RED':'MISILES SALIENTES';
 
   const missiles=(typeof __setcaPruneConsumedMissiles === 'function'
     ? __setcaPruneConsumedMissiles()
@@ -20863,7 +20904,13 @@ function paintAlerts(force=false){
     const launchName = String(m.launcherName || L.name || m.launcher || 'N/A');
     const targetName = String(m.targetName || T.name || m.tgt || 'N/A');
     const div=document.createElement('div');
-    div.className='missileCard';
+    div.className='missileCard'+(whiteView?' is-white-view':'');
+    div.dataset.missileId=String(m.id);div.dataset.team=window.__SETCA_entityTeam(m);
+    if(whiteView){
+      const teamLabel=document.createElement('div');teamLabel.className='missileTeamLabel';
+      teamLabel.textContent=`TEAM ${div.dataset.team.toUpperCase()} · ${m.launcherType==='gtc'?'TIERRA':'AIRE'}`;
+      div.appendChild(teamLabel);
+    }
     const tactical=document.createElement('div');tactical.className='missileTactical';
     const datum=(label,value,className='')=>{
       const cell=document.createElement('div');cell.className=`missileDatum${className?` ${className}`:''}`;
@@ -21392,7 +21439,7 @@ function __reportMissileRecords(){
   Object.entries(logs).forEach(([id,pts])=>{ if(Array.isArray(pts)&&pts.length) ensure(id).logs=pts.slice(); });
   (st.missiles||[]).forEach(m=>{ const rec=ensure(m.id||m.name); rec.active=m; rec.validation=m.samDualLaunch||rec.validation; });
   (st.impactMarks||[]).forEach(mark=>{ const rec=ensure(mark.missileId||mark.id); rec.mark=mark; rec.validation=mark.samDualLaunch||rec.validation; });
-  return Array.from(map.values()).filter(rec=>rec.mark?__SETCA_canSeeMissileResult(rec.mark):window.__SETCA_canSeeOwnedEntity(rec.active)).map(rec=>{
+  return Array.from(map.values()).filter(rec=>rec.mark?__SETCA_canSeeMissileResult(rec.mark):window.__SETCA_canSeeOwnedEntity(rec.active||rec.logs[0])).map(rec=>{
     const a=rec.active||{}, mark=rec.mark||{}, last=rec.logs[rec.logs.length-1]||{}, first=rec.logs[0]||{};
     const isMiss=String(mark.type||'')==='miss', isHit=!!rec.mark&&!isMiss, isActive=!!rec.active&&(!rec.active.status||String(rec.active.status)==='fly');
     const result=isHit?'IMPACTO':(isMiss?'NO IMPACTO':(isActive?'TRAYECTORIA ACTIVA':'SIN REGISTRO'));
@@ -21401,7 +21448,7 @@ function __reportMissileRecords(){
     else if(isMiss){ const r=String(mark.reason||'range').toLowerCase(); reason=({alt:'Fuera de altura',range:'Fuera de alcance',time:'Vida útil agotada',fuel:'Combustible agotado',cone:'Sin enganche · autodestrucción'})[r]||String(mark.reason||'No impacto'); }
     else if(isActive) reason='Trayectoria activa';
     const validationCount=__reportValidationCount(rec.validation);
-    return {...rec,team:window.__SETCA_entityTeam(rec.active||rec.mark),type:String(a.name||a.type||mark.missileName||last.name||'N/D'),origin:String(a.launcherName||mark.launcherName||last.launcherName||a.launcher||mark.by||'N/D'),target:String(a.targetName||mark.targetName||last.targetName||a.tgt||mark.targetId||'N/D'),state:isActive?'EN VUELO':'FINALIZADO',result,reason,isGtc:String(a.launcherType||mark.launcherType||'').toLowerCase()==='gtc'||!!rec.validation,validationCount,initial:first,final:last};
+    return {...rec,team:window.__SETCA_entityTeam(rec.active||rec.mark||last),type:String(a.name||a.type||mark.missileName||last.name||'N/D'),origin:String(a.launcherName||mark.launcherName||last.launcherName||a.launcher||mark.by||'N/D'),target:String(a.targetName||mark.targetName||last.targetName||a.tgt||mark.targetId||'N/D'),state:isActive?'EN VUELO':'FINALIZADO',result,reason,isGtc:String(a.launcherType||mark.launcherType||last.launcherType||'').toLowerCase()==='gtc'||!!rec.validation,validationCount,initial:first,final:last};
   }).sort((a,b)=>a.id.localeCompare(b.id,'es',{numeric:true,sensitivity:'base'}));
 }
 function __reportValidationHtml(s){
@@ -23433,7 +23480,7 @@ window.__SETCA_refreshObserverAptoUI = function(){
   if(btn){
     btn.classList.toggle('is-on', !!window.__uiShowAirports);
     btn.textContent = `APTO ${window.__uiShowAirports ? 'ON' : 'OFF'} • ${modeLabel}`;
-    btn.title = window.__uiShowAirports ? 'Ocultar aeropuertos del observador' : 'Mostrar aeropuertos del observador';
+    btn.title = window.__uiShowAirports ? 'Ocultar aeropuertos del ODR / OBS' : 'Mostrar aeropuertos del ODR / OBS';
   }
   if(cfgBtn){
     const count = (cfg.mode === 'custom' && cfg.customSet) ? cfg.customSet.size : 0;
@@ -24070,17 +24117,17 @@ requestAnimationFrame(()=>{ repaintPlanesList(); repaintNav(); repaintStudent();
       catch(_){ hdr.appendChild(odtBtn); }
     }
 
-    // --- Observador (solo radar) ---
+    // --- ODR / OBS (solo radar) ---
     let observerBtn = document.getElementById('observerBtn');
     if(!observerBtn){
       observerBtn = document.createElement('button');
       observerBtn.id = 'observerBtn';
-      observerBtn.title = 'Vista Observador (solo radar)';
+      observerBtn.title = 'Vista ODR / OBS: mapa y gráficos locales';
             // Insertar al costado de ODT
       try{ odtBtn.insertAdjacentElement('afterend', observerBtn); }
       catch(_){ hdr.appendChild(observerBtn); }
     }
-    observerBtn.textContent = 'OBSERVADOR';
+    observerBtn.textContent = 'ODR / OBS';
 
     // --- Salas ---
     let salasBtn = document.getElementById('salasBtn');
@@ -24882,7 +24929,7 @@ requestAnimationFrame(()=>{ repaintPlanesList(); repaintNav(); repaintStudent();
       });
     }
 
-    // Toggle Observador (solo radar a pantalla completa)
+    // Toggle ODR / OBS (solo radar a pantalla completa)
     if(!observerBtn.__setcaWired){
       observerBtn.__setcaWired = true;
       observerBtn.addEventListener('click', ()=>{
@@ -24957,7 +25004,7 @@ requestAnimationFrame(()=>{ repaintPlanesList(); repaintNav(); repaintStudent();
     const customCount = (cfg.mode === 'custom' && cfg.customSet) ? cfg.customSet.size : 0;
     body.innerHTML = `
       <div class="observerStatsHdr">
-        <span>RESUMEN OBSERVADOR</span>
+        <span>RESUMEN ODR / OBS</span>
         <span class="observerStatsMini">LOCAL</span>
       </div>
       <div class="observerStatsControls">
@@ -25597,6 +25644,7 @@ function getDrawingCreatorName(d){
 }
 function canCurrentUserDeleteDrawing(d){
   if(!d) return false;
+  if(!__SETCA_canEditAnalysisDrawing(d)) return false;
   if(!window.__SETCA_canSeeOwnedEntity(d)) return false;
   const creator = getDrawingCreatorName(d);
   if(!creator || creator === 'Legado') return false;
@@ -25709,7 +25757,7 @@ function getDrawingGroupName(d){
 function setDrawingGroupName(id, name, skipPersist){
   if(!window.st || !Array.isArray(st.drawings) || !id) return;
   const d = st.drawings.find(x=>x && x.id===id);
-  if(!d) return;
+  if(!d || !__SETCA_canEditAnalysisDrawing(d)) return;
   const clean = String(name || '').trim();
   d.groupName = clean || '';
   if(!skipPersist) persistDrawingMetaChanges();
@@ -25725,7 +25773,7 @@ function persistDrawingMetaChanges(){
 function setDrawingName(id, name, skipPersist){
   if(!window.st || !Array.isArray(st.drawings) || !id) return;
   const d = st.drawings.find(x=>x && x.id===id);
-  if(!d) return;
+  if(!d || !__SETCA_canEditAnalysisDrawing(d)) return;
   const t = String(name || '').trim();
   d.name = t ? t : null;
   if(!skipPersist) persistDrawingMetaChanges();
@@ -25733,7 +25781,7 @@ function setDrawingName(id, name, skipPersist){
 function setDrawingVisibility(id, visibility){
   if(!window.st || !Array.isArray(st.drawings) || !id) return;
   const d = st.drawings.find(x=>x && x.id===id);
-  if(!d) return;
+  if(!d || !__SETCA_canEditAnalysisDrawing(d)) return;
   const forceLocal = !!(window.__SETCA_isLocalDrawingWorkstation && window.__SETCA_isLocalDrawingWorkstation());
   d.visibility = forceLocal ? 'local' : ((visibility === 'local') ? 'local' : 'global');
   persistDrawingMetaChanges();
@@ -27044,7 +27092,7 @@ document.addEventListener('keydown', (ev)=>{
     <div class="setca-gate-head">
       <div>
         <div class="setca-gate-kicker-row"><button type="button" id="setcaGodDot" class="setca-god-dot" aria-label="Abrir ADMINISTRATOR" title="ADMINISTRATOR">A</button><div class="setca-gate-kicker">Acceso inicial obligatorio</div></div>
-        <h2 id="gateHeading">SETCA 41.9</h2>
+        <h2 id="gateHeading">SETCA 42.2</h2>
         <p id="gateDescription" hidden></p>
       </div>
       <div class="setca-gate-badge-wrap"><div id="setcaGateRoomBadge" class="setca-gate-badge">SIN SALA</div></div>
@@ -27115,7 +27163,7 @@ document.addEventListener('keydown', (ev)=>{
           <button type="button" class="setca-entry-card" data-gate-role="atc" aria-label="ATC" aria-pressed="false"><strong>ATC</strong><small>Control de tránsito aéreo</small></button>
           <button type="button" class="setca-entry-card" data-gate-role="odt" aria-label="ODT" aria-pressed="false"><strong>ODT</strong><small>Trabajo de trazas</small></button>
           <button type="button" class="setca-entry-card" data-gate-role="samallocator" aria-label="SAM ALLOCATOR" aria-pressed="false"><strong>SAM ALLOCATOR</strong><small>Asignación de medios SAM</small></button>
-          <button type="button" class="setca-entry-card" data-gate-role="observer" aria-label="OBSERVADOR" aria-pressed="false"><strong>OBSERVADOR</strong><small>Seguimiento del ejercicio</small></button>
+          <button type="button" class="setca-entry-card" data-gate-role="observer" aria-label="ODR / OBS" aria-pressed="false"><strong>ODR / OBS</strong><small>Seguimiento y gráficos locales</small></button>
         </div>
         <div id="gateRoleHint" class="setca-step-hint">Primero selecciona tu bando.</div>
       </section>
@@ -27139,7 +27187,7 @@ document.addEventListener('keydown', (ev)=>{
               <label class="setca-excs-limit"><span>ATC</span><input type="number" min="0" max="50" value="10" data-excs-limit-team="red" data-excs-limit-role="atc"></label>
               <label class="setca-excs-limit"><span>ODT</span><input type="number" min="0" max="50" value="10" data-excs-limit-team="red" data-excs-limit-role="odt"></label>
               <label class="setca-excs-limit"><span>SAM ALLOCATOR</span><input type="number" min="0" max="50" value="10" data-excs-limit-team="red" data-excs-limit-role="samallocator"></label>
-              <label class="setca-excs-limit"><span>OBSERVADOR</span><input type="number" min="0" max="50" value="10" data-excs-limit-team="red" data-excs-limit-role="observer"></label>
+              <label class="setca-excs-limit"><span>ODR / OBS</span><input type="number" min="0" max="50" value="10" data-excs-limit-team="red" data-excs-limit-role="observer"></label>
             </div>
             <div id="gateExcsRosterRed" class="setca-excs-roster"></div>
           </section>
@@ -27151,7 +27199,7 @@ document.addEventListener('keydown', (ev)=>{
               <label class="setca-excs-limit"><span>ATC</span><input type="number" min="0" max="50" value="10" data-excs-limit-team="blue" data-excs-limit-role="atc"></label>
               <label class="setca-excs-limit"><span>ODT</span><input type="number" min="0" max="50" value="10" data-excs-limit-team="blue" data-excs-limit-role="odt"></label>
               <label class="setca-excs-limit"><span>SAM ALLOCATOR</span><input type="number" min="0" max="50" value="10" data-excs-limit-team="blue" data-excs-limit-role="samallocator"></label>
-              <label class="setca-excs-limit"><span>OBSERVADOR</span><input type="number" min="0" max="50" value="10" data-excs-limit-team="blue" data-excs-limit-role="observer"></label>
+              <label class="setca-excs-limit"><span>ODR / OBS</span><input type="number" min="0" max="50" value="10" data-excs-limit-team="blue" data-excs-limit-role="observer"></label>
             </div>
             <div id="gateExcsRosterBlue" class="setca-excs-roster"></div>
           </section>
@@ -27603,7 +27651,7 @@ import { getDatabase, ref, onValue, set } from "https://www.gstatic.com/firebase
     white:'INSTRUCTOR GENERAL WHITE',
     default:'INSTRUCTOR',
     samallocator:'SAM ALOCATOR',
-    observer:'OBSERVADOR',
+    observer:'ODR / OBS',
     odi:'ODI-CO',
     atc:'ATC',
     odt:'ODT'
@@ -27611,7 +27659,7 @@ import { getDatabase, ref, onValue, set } from "https://www.gstatic.com/firebase
   const TIERS = Object.freeze([
     { label:'1. WHITE TEAM', roles:['white'] },
     { label:'2. INSTRUCTORES', roles:['default'] },
-    { label:'3. SAM / OBSERVADOR', roles:['samallocator','observer'] },
+    { label:'3. SAM / ODR / OBS', roles:['samallocator','observer'] },
     { label:'4. ODI-CO / ATC / ODT', roles:['odi','atc','odt'] }
   ]);
   const EXCS_TEAM_ROLES = Object.freeze(['default','odi','atc','odt','samallocator','observer']);
@@ -33018,7 +33066,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
     return 'neutral';
   }
   function roleToLabel(v){
-    return ({odi:'ODI-CO', atc:'ATC', odt:'ODT', samallocator:'SAM ALLOCATOR', observer:'OBSERVADOR', default:'INSTRUCTOR', white:'INSTRUCTOR GENERAL WHITE'})[v] || 'INSTRUCTOR';
+    return ({odi:'ODI-CO', atc:'ATC', odt:'ODT', samallocator:'SAM ALLOCATOR', observer:'ODR / OBS', default:'INSTRUCTOR', white:'INSTRUCTOR GENERAL WHITE'})[v] || 'INSTRUCTOR';
   }
   function sideToLabel(v){
     return ({ally:'ALIADO', enemy:'ENEMIGO', neutral:'NEUTRAL'})[normalizeSide(v)] || 'NEUTRAL';
@@ -34056,7 +34104,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
       const role = String((access && access.role) || '').toLowerCase();
       const localPanelSelector = (role === 'odi' || role === 'odico' || role === 'atc')
         ? '#vuelosList input,#vuelosList select,#vuelosList button,#pairA,#pairB,#doPair,#unPair,#pDraw input,#pDraw select,#pDraw button'
-        : (role === 'odt'
+        : (role === 'observer' ? '#pDraw input,#pDraw select,#pDraw button' : role === 'odt'
             ? '#pGTC input,#pGTC select,#pGTC button,#pDraw input,#pDraw select,#pDraw button'
             : '');
       if(localPanelSelector){
@@ -34111,7 +34159,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
     }
     function __setcaIsLocalDrawRole(){
       const r = __setcaLocalDrawRole();
-      return r === 'odi' || r === 'odico' || r === 'atc' || r === 'odt';
+      return r === 'odi' || r === 'odico' || r === 'atc' || r === 'odt' || __SETCA_isOdrObserver();
     }
     window.__SETCA_refreshLocalDrawingLauncher = function(){
       const btn = document.getElementById('setcaLocalDrawLauncher');
@@ -34124,7 +34172,8 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
       const enabled = __setcaIsLocalDrawRole();
       if(!btn || !pDraw || !pAlerts || !right || !bodyEl || !alertsHeader) return;
       if(enabled){
-        if(btn.parentElement !== alertsHeader) alertsHeader.insertBefore(btn, alertsToggle || null);
+        const host=__SETCA_isOdrObserver()?document.querySelector('header'):alertsHeader;
+        if(host && btn.parentElement!==host) host.appendChild(btn);
         if(pDraw.parentElement !== right || pDraw.nextElementSibling !== pAlerts) right.insertBefore(pDraw, pAlerts);
         btn.style.display = '';
         pDraw.style.display = bodyEl.classList.contains('setca-local-draw-open') ? 'flex' : 'none';
@@ -34262,6 +34311,7 @@ import { getAuth } from "https://www.gstatic.com/firebasejs/10.12.3/firebase-aut
   }
   function visibleMissiles(baseMissiles, basePlanes){
     const arr = Array.isArray(baseMissiles) ? baseMissiles : [];
+    if(window.__SETCA_isWhiteExcsView && window.__SETCA_isWhiteExcsView()) return arr.slice();
     const planeMap = new Map((Array.isArray(basePlanes) ? basePlanes : []).map(p=>[String(p.id||''), p]));
     return arr.filter(m=>{
       if(!window.__SETCA_canSeeOwnedEntity(m)) return false;
@@ -35324,7 +35374,7 @@ import { getDatabase, ref, get, set, runTransaction } from "https://www.gstatic.
       .replace(/'/g, '&#39;');
   }
   function roleLabel(v){
-    return ({ default:'INSTRUCTOR', odi:'ODI-CO', atc:'ATC', odt:'ODT', samallocator:'SAM ALOCATOR', observer:'OBSERVADOR' })[String(v || 'default')] || String(v || 'INSTRUCTOR').toUpperCase();
+    return ({ default:'INSTRUCTOR', odi:'ODI-CO', atc:'ATC', odt:'ODT', samallocator:'SAM ALOCATOR', observer:'ODR / OBS' })[String(v || 'default')] || String(v || 'INSTRUCTOR').toUpperCase();
   }
   function formatConnected(ms){
     const total = Math.max(0, Math.floor((Number(ms) || 0) / 1000));
@@ -35419,7 +35469,7 @@ import { getDatabase, ref, get, set, runTransaction } from "https://www.gstatic.
       `<span class="chip"><strong>${counts.atc}</strong> ATC</span>`,
       `<span class="chip"><strong>${counts.odt}</strong> ODT</span>`,
       `<span class="chip"><strong>${counts.samallocator}</strong> SAM ALOCATOR</span>`,
-      `<span class="chip"><strong>${counts.observer}</strong> observadores</span>`
+      `<span class="chip"><strong>${counts.observer}</strong> ODR / OBS</span>`
     ];
     if(counts.other) chips.push(`<span class="chip"><strong>${counts.other}</strong> otros</span>`);
     const now = Date.now();
@@ -36675,7 +36725,6 @@ import { getDatabase, ref, get, set } from "https://www.gstatic.com/firebasejs/1
     if(cvs && (t === cvs || (t && t.closest && t.closest('#radar')))){
       if(e.button === 2 && planeHitAtClient(e.clientX, e.clientY)){
         hideObserverEditUi();
-        consume(e);
       }
     }
   }, true);
@@ -36935,7 +36984,7 @@ import { getDatabase, ref, get, set } from "https://www.gstatic.com/firebasejs/1
     return isPlanningLike() || r === 'default';
   }
   function roleLabel(r){
-    return ({default:'INSTRUCTOR',odi:'ODI-CO',odico:'ODI-CO',atc:'ATC',odt:'ODT',samallocator:'SAM ALOCATOR',observer:'OBSERVADOR'})[String(r||'default')] || String(r||'INSTRUCTOR').toUpperCase();
+    return ({default:'INSTRUCTOR',odi:'ODI-CO',odico:'ODI-CO',atc:'ATC',odt:'ODT',samallocator:'SAM ALOCATOR',observer:'ODR / OBS'})[String(r||'default')] || String(r||'INSTRUCTOR').toUpperCase();
   }
   function refreshAll(){
     ['repaintPlanesList','repaintNav','repaintVuelos','repaintPairs','repaintAlt','repaintGTC','paintAlerts','renderObserverStats'].forEach(fn=>{ try{ if(typeof window[fn] === 'function') window[fn](); }catch(_){ } });
@@ -36964,7 +37013,7 @@ import { getDatabase, ref, get, set } from "https://www.gstatic.com/firebasejs/1
     const chip = $('#setcaRoleConsole');
     if(chip){
       const whitePreparation = !!(window.__SETCA_isExcsWhitePreparation && window.__SETCA_isExcsWhitePreparation());
-      const perm = whitePreparation ? 'CONTROL SUPERIOR' : (canManageAircraft() ? 'CTRL AERONAVES' : (r === 'observer' ? 'SOLO OBS' : 'PUESTO LIMITADO'));
+      const perm = whitePreparation ? 'CONTROL SUPERIOR' : (canManageAircraft() ? 'CTRL AERONAVES' : (r === 'observer' ? 'ANÁLISIS LOCAL' : 'PUESTO LIMITADO'));
       chip.textContent = `${roleLabel(r)} · ${perm}`;
     }
     if(!$('#setcaSpawnBanner')){
@@ -36992,7 +37041,7 @@ import { getDatabase, ref, get, set } from "https://www.gstatic.com/firebasejs/1
       else if(r === 'samallocator') box.textContent = 'SAM ALOCATOR: enfoque GTC, Ground Asset List, armas tierra-aire y seguimiento táctico.';
       else if(r === 'odi' || r === 'odico') box.textContent = 'ODI-CO: foco en vuelos, identificación y coordinación sin tomar autoridad total.';
       else if(r === 'atc') box.textContent = 'ATC: configuración temporal equivalente a ODI-CO, con trabajo local y sin autoridad total.';
-      else if(r === 'observer') box.textContent = 'OBSERVADOR: visualización y estadísticas, sin modificar el estado compartido.';
+      else if(r === 'observer') box.textContent = 'ODR / OBS: mapa, estadísticas y gráficos locales, sin modificar el ejercicio compartido.';
       else box.textContent = `${roleLabel(r)} · permisos según sala.`;
     }
   }
