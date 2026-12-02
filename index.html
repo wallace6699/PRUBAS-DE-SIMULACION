@@ -2,11 +2,11 @@
 <!-- SETCA v43.1: fix acceso instructor sala normal -->
 <!-- ESTE SIMULADOR SE ENCUENTRA EN FASE DE PRUEBA - PUEDEN OCURRIR ERRORES DURANTE EL FUNCIONAMIENTO 2.5.2 040326 -->
 <!-- Versión visible: 40.1 → 40.2 → … → 40.9 → 41 → 41.1 → … -->
-<html lang="es" data-setca-version="41.3">
+<html lang="es" data-setca-version="41.6">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>SETCA 41.3</title>
+<title>SETCA 41.6</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
@@ -650,8 +650,8 @@
     'launchedAt','launcherShotNumber','launcherRemainingShots','status',
     'flightTimeSec','lifeMs','expiresAt','initialSpdKmh','maxSpdKmh','minSpdKmh',
     'boostSec','dragCoefficient','dragLossKmh','turnRateDegSec','targetSpdKmh','targetLeadSec',
-    'courseDeg','validationStatus','validationCompletedPhases','validationBy',
-    'validationTargetId','validationAssetId','tgtType','weaponLockAt','weaponLockTargetId','globalAirLaunch','launcherRemainingPayload'
+    'courseDeg','excsFreeLaunch','engagementConeDeg','launchOffBoresightDeg','fuelPct','seekerLossSec','validationStatus','validationCompletedPhases','validationBy',
+    'validationTargetId','validationAssetId','tgtType','weaponLockAt','weaponLockTargetId','globalAirLaunch','launcherRemainingPayload','launcherPayloadChangedAt'
   ]);
   const __setcaAppliedGtcLaunchIds = new Set();
   const __setcaPendingGtcLaunches = new Map();
@@ -765,7 +765,11 @@
       st.missiles.push(missile);
       if(isAir){
         const source=(st.planes||[]).find(p=>String(p.id)===String(missile.launcher));
-        if(source && Number.isFinite(+missile.launcherRemainingPayload))source.payloadMissiles=Math.max(0,+missile.launcherRemainingPayload);
+        const payloadAt=Number(missile.launcherPayloadChangedAt||event.missile.launchedAt||0);
+        if(source && Number.isFinite(+missile.launcherRemainingPayload) && payloadAt>=Number(source.payloadChangedAt||0)){
+          source.payloadMissiles=Math.max(0,+missile.launcherRemainingPayload);
+          source.payloadChangedAt=payloadAt;
+        }
         const ids=new Set([...(st.missiles||[]),...(st.impactMarks||[])].filter(m=>m.launcherType==='plane').map(m=>String(m.missileId||m.id)));
         st.missileStats=__normalizeMissileStats(st.missileStats);st.missileStats.aircraft=Math.max(st.missileStats.aircraft,ids.size);
       }
@@ -1379,6 +1383,7 @@
         fuel:Number.isFinite(+p.fuel)?+p.fuel:null,
         fuelBurnPctPerHour:Number.isFinite(+p.__fuelBurnPctPerHour)?+p.__fuelBurnPctPerHour:null,
         payloadMissiles:Number.isFinite(+p.payloadMissiles)?+p.payloadMissiles:null,
+        payloadChangedAt:Number(p.payloadChangedAt)||0,
         byClient:__setcaStateClientId,byRole:__SETCA_getSharedWriteRole()};
     }
     // El reloj comparte el paquete ligero de vuelo: no vuelve a publicar
@@ -1451,7 +1456,10 @@
       p.flightProcedure=update.flightProcedure||null;
       for(const key of ['tgtHdg','tgtAlt','tgtSpd']) if(Number.isFinite(update[key])) p[key]=update[key];
     }
-    for(const key of ['fuel','payloadMissiles','aarTankCount','aarTank1','aarTank2']) if(update[key]!=null && Number.isFinite(+update[key])) p[key]=+update[key];
+    for(const key of ['fuel','aarTankCount','aarTank1','aarTank2']) if(update[key]!=null && Number.isFinite(+update[key])) p[key]=+update[key];
+    if(update.payloadMissiles!=null && Number.isFinite(+update.payloadMissiles) && Number(update.payloadChangedAt||0)>=Number(p.payloadChangedAt||0)){
+      p.payloadMissiles=+update.payloadMissiles;p.payloadChangedAt=Number(update.payloadChangedAt)||0;
+    }
     if(update.fuelBurnPctPerHour!=null && Number.isFinite(+update.fuelBurnPctPerHour)) p.__fuelBurnPctPerHour=Math.max(0,+update.fuelBurnPctPerHour);
     for(const key of ['aarStatus','aarSourceId']) if(typeof update[key]==='string') p[key]=update[key];
     if(typeof update.aarEnabled==='boolean') p.aarEnabled=update.aarEnabled;
@@ -1487,7 +1495,7 @@
   const __SETCA_DYNAMIC_PLANE_FIELDS = Object.freeze([
     'x','y','hdg','tgtHdg','spd','tgtSpd','alt','tgtAlt','turn','turnBias',
     'routeManualUntil','targetId','beAssignedId','ctxMissileType','vsFpm','verticalRateFpm',
-    'speedRateKmhps','awacsSweepAng','xpdr','name','tipo','fail','fuel','__fuelBurnPctPerHour','payloadMissiles','payloadMax',
+    'speedRateKmhps','awacsSweepAng','xpdr','name','tipo','fail','fuel','__fuelBurnPctPerHour','payloadMissiles','payloadMax','payloadChangedAt',
     'jamming','awacsCoverage','airRadarRangeNm','radarCeilingFt','sensorAcquireSec','awacsRangeNm',
     'weaponAcquireSec','missileRangeAmraamNm','missileRangeR77Nm','capAssignedId','capTrackDirection','capAssignedAt',
     'arwyAssignedId','arwyTrackDirection','arwyAssignedAt','flightProcedure','aarEnabled','aarTankCount','aarTank1','aarTank2','aarStatus','aarSourceId','aarAuto','aarTargetId','aarPhase','aarExitHeading','weaponLock','__cmdAt','__cmdPatch'
@@ -1960,11 +1968,11 @@
   const __SETCA_EXCS_COMMAND_FIELDS = ['x','y','hdg','alt','spd','tgtHdg','tgtAlt','tgtSpd','turn','turnBias',
     'vsFpm','verticalRateFpm','speedRateKmhps','flightProcedure','aarEnabled','aarTankCount','aarAuto','aarTargetId','weaponLock','targetId','beAssignedId','ctxMissileType',
     'routePlan','routeIdx','routeEnabled','routeLoop','routeManualUntil','capAssignedId','capTrackDirection',
-    'arwyAssignedId','arwyTrackDirection','awacsCoverage','xpdr','name','fuel','payloadMissiles','payloadMax','jamming',
+    'arwyAssignedId','arwyTrackDirection','awacsCoverage','xpdr','name','fuel','payloadMissiles','payloadMax','payloadChangedAt','jamming',
     'airRadarRangeNm','radarCeilingFt','sensorAcquireSec','awacsRangeNm','weaponAcquireSec','missileRangeAmraamNm','missileRangeR77Nm'];
   const __SETCA_EXCS_GTC_FIELDS = ['x','y','name','hdg','speed','spd','heading','routePlan','routeIdx','routeEnabled','trackPlaneId',
     'enabled','active','radarOn','targetId','samDual','covR','covH','misR','misH','covOpacity','sensorAcquireSec'];
-  const __SETCA_EXCS_PLANE_CAPABILITY_FIELDS = new Set(['payloadMissiles','payloadMax','airRadarRangeNm','radarCeilingFt','sensorAcquireSec','awacsRangeNm','weaponAcquireSec','missileRangeAmraamNm','missileRangeR77Nm']);
+  const __SETCA_EXCS_PLANE_CAPABILITY_FIELDS = new Set(['payloadMissiles','payloadMax','payloadChangedAt','airRadarRangeNm','radarCeilingFt','sensorAcquireSec','awacsRangeNm','weaponAcquireSec','missileRangeAmraamNm','missileRangeR77Nm']);
   const __SETCA_EXCS_GTC_CAPABILITY_FIELDS = new Set(['covR','covH','misR','misH','covOpacity','sensorAcquireSec']);
   function __setcaExcsValuesEqual(key,a,b){
     // Firebase omite null. "Sin giro/objetivo/LOCK" conserva el mismo
@@ -2390,6 +2398,11 @@ let __setcaLastAppliedRemoteTs = 0;
             for(const field of ['flightProcedure','__procedureMotion','tgtHdg','tgtAlt','tgtSpd']) q[field]=local[field];
             q.__liveAt=Math.max(Number(q.__liveAt)||0,Number(local.__liveAt)||0);
             q.__motionAt=Math.max(Number(q.__motionAt)||0,Number(local.__motionAt)||0);
+          }
+          // Un cambio de nombre/IFF no repone munición gastada por un disparo
+          // que viajó antes por el canal ligero de lanzamientos.
+          if(local && Number(local.payloadChangedAt||0)>Number(q.payloadChangedAt||0)){
+            q.payloadMissiles=local.payloadMissiles;q.payloadChangedAt=local.payloadChangedAt;
           }
           if(white) __setcaExcsPlaneBaseline.set(id,JSON.parse(JSON.stringify(q)));
           if(!white && local){
@@ -15897,6 +15910,7 @@ function __SETCA_consumeAircraftPayload(plane,amount=1){
   const qty=Math.max(1,Math.round(Number(amount)||1));
   if(payload.remaining<qty) return false;
   plane.payloadMissiles=payload.remaining-qty;
+  plane.payloadChangedAt=Math.max(Date.now(),(Number(plane.payloadChangedAt)||0)+1);
   try{ if(window.__SETCA_markAircraftDirty) window.__SETCA_markAircraftDirty(plane); }catch(_){ }
   return true;
 }
@@ -16821,8 +16835,36 @@ function __SETCA_prepareMissileLifecycle(m){
 function __setcaMissileElapsedMs(m){
   if(!m) return Infinity;
   const simulated = Number.isFinite(+m.flightTimeSec) ? Math.max(0, +m.flightTimeSec * 1000) : 0;
+  if(m.excsFreeLaunch) return simulated;
   const wall = Number.isFinite(+m.launchedAt) && +m.launchedAt > 0 ? Math.max(0, Date.now() - +m.launchedAt) : 0;
   return Math.max(simulated, wall);
+}
+function __SETCA_updateMissileFuel(m){
+  if(!m?.excsFreeLaunch) return null;
+  const range=__setcaMissileRangeKM(m),life=__setcaMissileLifeMs(m);
+  const byDistance=range>0?100*(1-Math.max(0,Number(m.travKM)||0)/range):100;
+  const byTime=life>0?100*(1-__setcaMissileElapsedMs(m)/life):100;
+  const previous=Number.isFinite(m.fuelPct)?m.fuelPct:100;
+  m.fuelPct=Math.max(0,Math.min(previous,byDistance,byTime,100));
+  return m.fuelPct;
+}
+function __SETCA_missileEngagementState(m,target,course,dt){
+  if(!m.excsFreeLaunch) return {canImpact:true,lost:false};
+  if(!target) return {canImpact:false,lost:false};
+  if(m.launcherType==='plane' && m.tgtType==='plane'){
+    m.seekerLossSec=0;m.seekerState='tracking';
+    return {canImpact:Number(m.fuelPct)>0,lost:false};
+  }
+  const dx=Number(target.x)-Number(m.x),dy=Number(target.y)-Number(m.y);
+  const bearing=Math.atan2(dy,dx)*180/Math.PI;
+  const difference=Math.abs(((bearing-Number(course)+540)%360)-180);
+  const inside=Math.hypot(dx,dy)<1e-9 || difference<=(Number(m.engagementConeDeg)||30);
+  m.seekerLossSec=inside?0:Math.max(0,Number(m.seekerLossSec)||0)+Math.max(0,Number(dt)||0);
+  m.seekerState=inside?'tracking':'searching';
+  // Regla didáctica: la fase inicial ya existente deja una oportunidad breve
+  // para recuperar el cono. No añade un nuevo algoritmo de guiado.
+  const grace=Math.max(.1,Number(m.boostSec)||3);
+  return {canImpact:inside&&Number(m.fuelPct)>0,lost:!inside&&m.seekerLossSec>grace};
 }
 function __setcaGroundMissileKinetics(m, dt, target){
   __SETCA_prepareMissileLifecycle(m);
@@ -16867,6 +16909,7 @@ function __setcaAirMissileKinetics(m, dt, target){
     m.dragLossKmh = Math.max(0, maxSpd - speed);
   }
   m.targetSpdKmh = Math.max(0, Number(target && target.spd) || 0);
+  if(m.excsFreeLaunch) speed=Math.max(speed,m.targetSpdKmh+1);
   m.spd = speed;
   return speed;
 }
@@ -16984,7 +17027,18 @@ function __SETCA_aircraftEngagementGeometry(launcher, target){
   return {heading, bearing, signedAngle, offBoresight, maxAngle:30, inside:offBoresight <= 30.000001};
 }
 const __SETCA_AIR_LOCK_ACQUIRE_MS = 2000;
-function __SETCA_aircraftWeaponRangeNm(type,launcher=null){
+function __SETCA_isExcsWeaponExercise(){
+  const access=window.__setcaAccess||{};
+  const room=String(access.room||(typeof location!=='undefined'?location.hash.replace(/^#/,''):'')).toLowerCase();
+  return room==='excs' && !access.planning && !access.freeplay;
+}
+function __SETCA_aircraftWeaponRangeNm(type,launcher=null,target=null){
+  if(__SETCA_isExcsWeaponExercise()){
+    const ground=target==='gtc'||target==='ground'||target?.kind==='gtc'||target?.kind==='ground'||
+      (!!target && Array.isArray(window.st?.gtc) && st.gtc.includes(target));
+    const team=window.__SETCA_entityTeam?window.__SETCA_entityTeam(launcher):String(launcher?.team||'').toLowerCase();
+    return ground || team!=='red' ? 80 : 60;
+  }
   const isR77=/R-?77/i.test(String(type || ''));
   const configured=Number(launcher && launcher[isR77?'missileRangeR77Nm':'missileRangeAmraamNm']);
   if(Number.isFinite(configured)&&configured>0) return Math.max(1,Math.min(600,configured));
@@ -17009,9 +17063,11 @@ function __SETCA_validateAircraftWeaponLock(launcher,target,type,now=Date.now())
     return {ok:false,state,remainingMs:remaining,message:`LOCK EN ADQUISICIÓN · ${Math.max(1,Math.ceil(remaining/1000))} s`};
   }
   const geometry = __SETCA_aircraftEngagementGeometry(launcher,target);
-  if(!geometry.inside) return {ok:false,state:'lost',geometry,message:`LOCK PERDIDO · blanco fuera del cono de 30° (${geometry.offBoresight.toFixed(1)}°).`};
   const distanceNm = Math.hypot(Number(target.x||0)-Number(launcher.x||0),Number(target.y||0)-Number(launcher.y||0));
-  const maxRangeNm = __SETCA_aircraftWeaponRangeNm(type,launcher);
+  const maxRangeNm = __SETCA_aircraftWeaponRangeNm(type,launcher,target);
+  if(__SETCA_isExcsWeaponExercise()) return {ok:true,state:'locked',geometry,distanceNm,maxRangeNm,
+    withinCone:geometry.inside,withinRange:distanceNm<=maxRangeNm,lock:launcher.weaponLock};
+  if(!geometry.inside) return {ok:false,state:'lost',geometry,message:`LOCK PERDIDO · blanco fuera del cono de 30° (${geometry.offBoresight.toFixed(1)}°).`};
   if(distanceNm > maxRangeNm) return {ok:false,state:'lost',geometry,distanceNm,maxRangeNm,message:'LOCK PERDIDO · blanco fuera del alcance del misil.'};
   return {ok:true,state:'locked',geometry,distanceNm,maxRangeNm,lock:launcher.weaponLock};
 }
@@ -17081,8 +17137,8 @@ function __SETCA_getAircraftLockLines(){
     if(!target || target._hit || (st.planes.includes(target) ? isPlaneKillConfirmed(target)||!isPlaneVisibleToCurrentRole(target) : !__SETCA_canAcquireGroundTarget(target,p))) continue;
     const type=p.weaponLock.missileType||p.ctxMissileType||'AMRAAM';
     const lock=__SETCA_validateAircraftWeaponLock(p,target,type);
-    if(!lock.ok && !(lock.state==='acquiring' && __SETCA_aircraftEngagementGeometry(p,target).inside &&
-      Math.hypot(target.x-p.x,target.y-p.y)<=__SETCA_aircraftWeaponRangeNm(type,p))) continue;
+    if(!lock.ok && !(lock.state==='acquiring' && (__SETCA_isExcsWeaponExercise() ||
+      (__SETCA_aircraftEngagementGeometry(p,target).inside && Math.hypot(target.x-p.x,target.y-p.y)<=__SETCA_aircraftWeaponRangeNm(type,p,target))))) continue;
     lines.push({source:p,target,state:lock.state});
   }
   return lines;
@@ -17107,10 +17163,11 @@ function __SETCA_beginAircraftWeaponLock(launcher,targetId,type){
   if(targetRef.kind==='gtc'&&!__SETCA_canAcquireGroundTarget(target,launcher)) return {ok:false,message:'El emisor terrestre todavía no está disponible para adquisición.'};
   const missileType = /R-?77/i.test(String(type||'')) ? 'R77' : 'AMRAAM';
   const geometry = __SETCA_aircraftEngagementGeometry(launcher,target);
-  if(!geometry.inside) return {ok:false,message:`No se puede iniciar LOCK fuera del cono de 30° (${geometry.offBoresight.toFixed(1)}°).`};
+  const freeLaunch=__SETCA_isExcsWeaponExercise();
+  if(!freeLaunch && !geometry.inside) return {ok:false,message:`No se puede iniciar LOCK fuera del cono de 30° (${geometry.offBoresight.toFixed(1)}°).`};
   const distanceNm = Math.hypot(Number(target.x||0)-Number(launcher.x||0),Number(target.y||0)-Number(launcher.y||0));
-  const maxRangeNm = __SETCA_aircraftWeaponRangeNm(missileType,launcher);
-  if(distanceNm > maxRangeNm) return {ok:false,message:'El objetivo está fuera del alcance de adquisición del arma.'};
+  const maxRangeNm = __SETCA_aircraftWeaponRangeNm(missileType,launcher,targetRef.kind);
+  if(!freeLaunch && distanceNm > maxRangeNm) return {ok:false,message:'El objetivo está fuera del alcance de adquisición del arma.'};
   const now = Date.now();
   launcher.targetId = String(target.id||targetId);
   launcher.ctxMissileType = missileType;
@@ -17156,7 +17213,8 @@ function launch(launcherId,targetId,type){
     return false;
   }
   const engagement = __SETCA_aircraftEngagementGeometry(L, T);
-  if(!engagement.inside){
+  const freeLaunch=__SETCA_isExcsWeaponExercise();
+  if(!freeLaunch && !engagement.inside){
     const angleLabel = engagement.offBoresight.toFixed(1);
     logEvent(`LANZAMIENTO BLOQUEADO: ${L.name || L.id} tiene el blanco fuera del cono frontal de 30° (${angleLabel}°).`);
     try{ alert(`Blanco fuera del cono de enfrentamiento de 30° (${angleLabel}°).`); }catch(_){ }
@@ -17171,14 +17229,14 @@ function launch(launcherId,targetId,type){
     tx:+T.x||0,
     ty:+T.y||0,
     alt:Number.isFinite(+L.alt) ? +L.alt : 0,
-    spd:2500,
+    spd:freeLaunch?Math.max(2500,(Number(T.spd)||0)+1):2500,
     tgt:targetId,
     tgtType:(TRef && TRef.kind) || 'plane',
     targetName:TRef.kind === 'plane' ? window.__SETCA_contactView(T).name : __entityName(TRef, targetId),
     launcher:launcherId,
     launcherType:'plane',
     launcherName:String(L.name || L.id || launcherId),
-    rangeKM:__SETCA_aircraftWeaponRangeNm(type,L)*NM2KM,
+    rangeKM:__SETCA_aircraftWeaponRangeNm(type,L,TRef.kind)*NM2KM,
     travKM:0,
     flightTimeSec:0,
     launchedAt:Date.now(),
@@ -17186,13 +17244,15 @@ function launch(launcherId,targetId,type){
     drift:0,
     courseDeg:(((Number(L.hdg)||0) - 90) % 360 + 360) % 360,
     launchOffBoresightDeg:engagement.offBoresight,
-    engagementConeDeg:30
+    engagementConeDeg:30,
+    ...(freeLaunch?{excsFreeLaunch:true,fuelPct:100,seekerLossSec:0}:{})
   };
   missile.weaponLockAt = Number(L.weaponLock && (L.weaponLock.lockedAt || L.weaponLock.readyAt) || Date.now());
   missile.weaponLockTargetId = String(L.weaponLock && L.weaponLock.targetId || targetId);
   __SETCA_prepareMissileLifecycle(missile);
   if(!__SETCA_consumeAircraftPayload(L,1)) return false;
   missile.launcherRemainingPayload=L.payloadMissiles;
+  missile.launcherPayloadChangedAt=L.payloadChangedAt;
   if(window.__SETCA_publishGlobalAircraftLaunch && !window.__SETCA_isLocalOnlyMode?.())missile.globalAirLaunch=true;
   st.missileStats = __normalizeMissileStats(st.missileStats);
   st.missileStats.aircraft += 1;
@@ -17353,7 +17413,7 @@ function __setcaIsActiveMissile(m, completedIds=null){
   __SETCA_prepareMissileLifecycle(m);
   const rangeKM = __setcaMissileRangeKM(m);
   if(rangeKM > 0 && Number(m.travKM || 0) >= rangeKM - 0.0001) return false;
-  if(Number.isFinite(+m.expiresAt) && Date.now() >= +m.expiresAt) return false;
+  if(!m.excsFreeLaunch && Number.isFinite(+m.expiresAt) && Date.now() >= +m.expiresAt) return false;
   if(__setcaMissileElapsedMs(m) >= __setcaMissileLifeMs(m)) return false;
   const targetRef = (typeof __resolveMissileTarget === 'function') ? __resolveMissileTarget(m.tgt) : null;
   const launcherRef = (typeof __resolveMissileLauncher === 'function') ? __resolveMissileLauncher(m.launcher) : null;
@@ -17367,7 +17427,12 @@ function __setcaPruneConsumedMissiles(){
     const completed = (typeof __setcaCompletedMissileIds === 'function')
       ? __setcaCompletedMissileIds(st.impactMarks || [])
       : new Set();
-    st.missiles = st.missiles.filter(m=>__setcaIsActiveMissile(m, completed));
+    st.missiles = st.missiles.filter(m=>{
+      // La física debe registrar el agotamiento antes de retirar el proyectil;
+      // el dibujo no puede borrar silenciosamente un resultado pendiente.
+      if(m?.excsFreeLaunch && m.status==='fly' && !completed.has(String(m.id||''))) return true;
+      return __setcaIsActiveMissile(m, completed);
+    });
     return st.missiles;
   }catch(_){ return (window.st && Array.isArray(st.missiles)) ? st.missiles : []; }
 }
@@ -17394,12 +17459,15 @@ function updateMissiles(dt, options={}){
     const hasLiveTarget = !!T;
     const __rangeLimitKM = __setcaMissileRangeKM(m);
     const __expiredByRange = __rangeLimitKM > 0 && Number(m.travKM || 0) >= __rangeLimitKM - 0.0001;
-    const __expiredByTime = (Number.isFinite(+m.expiresAt) && Date.now() >= +m.expiresAt)
+    const __expiredByTime = (!m.excsFreeLaunch && Number.isFinite(+m.expiresAt) && Date.now() >= +m.expiresAt)
       || __setcaMissileElapsedMs(m) >= __setcaMissileLifeMs(m);
-    if(__expiredByRange || __expiredByTime){
-      const reason = __expiredByRange ? 'range' : 'time';
+    const __fuelPct=__SETCA_updateMissileFuel(m);
+    const __expiredByFuel=__fuelPct!==null && __fuelPct<=1e-8;
+    if(__expiredByRange || __expiredByTime || __expiredByFuel){
+      const reason = __expiredByRange ? 'range' : __expiredByTime ? 'time' : 'fuel';
+      if(m.excsFreeLaunch){m.fuelPct=0;m.alt=0;}
       if(__SETCA_finishGlobalGtcReplica(m, 'miss', reason)) return;
-      if(__isGtcMissile||m.globalAirLaunch){
+      if(__isGtcMissile||m.globalAirLaunch||m.excsFreeLaunch){
         __registerMissileMiss(m, reason);
         __SETCA_finalizeLocalGtcOutcome(m, 'miss', reason, T);
         __impactChanged = true;
@@ -17407,7 +17475,7 @@ function updateMissiles(dt, options={}){
       }
       m.status = reason === 'range' ? 'oor' : 'expired';
       m.consumedAt = Date.now();
-      try{ logEvent(`MISIL CONSUMIDO: ${(m.name||'MISIL')} (${reason === 'range' ? 'distancia máxima' : 'tiempo de vuelo'})`); }catch(_){ }
+      try{ logEvent(`MISIL CONSUMIDO: ${(m.name||'MISIL')} (${reason === 'range' ? 'distancia máxima' : reason==='fuel' ? 'combustible agotado' : 'tiempo de vuelo'})`); }catch(_){ }
       return;
     }
 
@@ -17450,6 +17518,14 @@ function updateMissiles(dt, options={}){
       m.targetDestroyed = true;
     }
     const ang=angDeg*Math.PI/180;
+    const engagement=__SETCA_missileEngagementState(m,T,angDeg,__stepSec);
+    if(engagement.lost){
+      if(__SETCA_finishGlobalGtcReplica(m,'miss','cone')) return;
+      __registerMissileMiss(m,'cone');__SETCA_finalizeLocalGtcOutcome(m,'miss','cone',T);
+      m.status='self-destruct';m.consumedAt=Date.now();__impactChanged=true;__nonGtcImpactChanged=true;
+      try{logEvent(`MISIL AUTODESTRUIDO: ${m.name||'MISIL'} · sin enganche`,m);}catch(_){ }
+      return;
+    }
 
     const nmps=(m.spd/NM2KM)/3600; const step=nmps*__stepSec;
     const rangeKM = Number.isFinite(+m.rangeKM) ? +m.rangeKM : 0;
@@ -17473,8 +17549,10 @@ function updateMissiles(dt, options={}){
     const distBeforeHitNM = hasLiveTarget ? Math.hypot(actualDx, actualDy) : Infinity;
     const targetVerticalKM = hasLiveTarget ? Math.abs(tgtAltNow-currentAltFt) * 0.0003048 : 0;
     const distBeforeHitKM = hasLiveTarget ? Math.hypot(distBeforeHitNM * NM2KM, targetVerticalKM) : Infinity;
-    const canReachTargetBeforeRange = (rangeKM <= 0) || (distBeforeHitKM <= (remainingKM + 0.05)) || distBeforeHitNM < 1.0;
-    if(hasLiveTarget && !altitudeBlocked && canReachTargetBeforeRange && distBeforeHitNM <= Math.max(1.0, step)){
+    const canReachTargetBeforeRange = m.excsFreeLaunch
+      ? rangeKM<=0 || distBeforeHitKM<=remainingKM+1e-8
+      : (rangeKM <= 0) || (distBeforeHitKM <= (remainingKM + 0.05)) || distBeforeHitNM < 1.0;
+    if(hasLiveTarget && !altitudeBlocked && engagement.canImpact && canReachTargetBeforeRange && distBeforeHitNM <= Math.max(1.0, step)){
       const targetName = TRef.kind === 'plane' ? window.__SETCA_contactView(T).name : __entityName(TRef, m.targetName || m.tgt);
       const targetX = +T.x||0;
       const targetY = +T.y||0;
@@ -17484,6 +17562,7 @@ function updateMissiles(dt, options={}){
       m.ty = targetY;
       m.alt = tgtAltNow;
       m.travKM = Math.min(rangeKM > 0 ? rangeKM : Infinity, travelledKM + distBeforeHitKM);
+      __SETCA_updateMissileFuel(m);
       if(__SETCA_finishGlobalGtcReplica(m, 'hit', 'impact')) return;
       m.status='hit';
       m.consumedAt = Date.now();
@@ -17510,10 +17589,11 @@ function updateMissiles(dt, options={}){
       m.y += Math.sin(ang) * finalStepNM;
       m.alt = currentAltFt + (nextAltFt-currentAltFt) * finalFraction;
       m.travKM = rangeKM;
+      if(m.excsFreeLaunch){m.fuelPct=0;m.alt=0;}
       const reason = (altitudeBlocked || m.outOfAlt) ? 'alt' : 'range';
       if(__SETCA_finishGlobalGtcReplica(m, 'miss', reason)) return;
       try{ logEvent(`FALLA/ERROR: ${(m.name||'MISIL')} no alcanzó a ${(m.targetName || (TRef ? __entityName(TRef, m.tgt) : m.tgt) || 'BLANCO')} (${reason === 'alt' ? 'fuera de altura' : 'fuera de alcance'})`); }catch(_){ }
-      if(String(m.launcherType || '').toLowerCase() === 'gtc'||m.globalAirLaunch){
+      if(String(m.launcherType || '').toLowerCase() === 'gtc'||m.globalAirLaunch||m.excsFreeLaunch){
         __registerMissileMiss(m, reason);
         __SETCA_finalizeLocalGtcOutcome(m, 'miss', reason, T);
         __impactChanged = true;
@@ -17524,9 +17604,10 @@ function updateMissiles(dt, options={}){
       return;
     }
     m.travKM = travelledKM + pathStepKM;
+    __SETCA_updateMissileFuel(m);
 
     const distNM=Math.hypot(actualDx,actualDy);
-    if(hasLiveTarget && !altitudeBlocked && distNM<1.0){
+    if(hasLiveTarget && !altitudeBlocked && engagement.canImpact && canReachTargetBeforeRange && distNM<1.0){
       const targetName = TRef.kind === 'plane' ? window.__SETCA_contactView(T).name : __entityName(TRef, m.targetName || m.tgt);
       const targetX = +T.x||0;
       const targetY = +T.y||0;
@@ -20759,6 +20840,16 @@ function paintAlerts(force=false){
     };
     tactical.append(datum('ARMA',launchName),datum('OBJETIVO',targetName),datum('DISTANCIA',distTxt,'missileDistance'));
     div.append(tactical);
+    if(m.excsFreeLaunch){
+      const pct=__SETCA_updateMissileFuel(m),fuel=document.createElement('div');
+      fuel.className='missileFuel';fuel.dataset.missileId=String(m.id);
+      fuel.style.cssText='display:grid;grid-template-columns:auto 1fr auto;align-items:center;gap:7px;margin-top:6px;font:700 9px monospace';
+      const label=document.createElement('span');label.textContent='COMBUSTIBLE';
+      const track=document.createElement('span');track.style.cssText='height:4px;background:#29323a;border-radius:2px;overflow:hidden';
+      const bar=document.createElement('i');bar.style.cssText=`display:block;height:100%;width:${pct.toFixed(2)}%;background:${pct>20?'#4ade80':'#ef4444'}`;
+      track.appendChild(bar);const value=document.createElement('strong');value.textContent=pct.toFixed(0)+'%';
+      fuel.append(label,track,value);div.appendChild(fuel);
+    }
     fragment.appendChild(div);
   });
   wrap.replaceChildren(fragment);
@@ -20897,7 +20988,7 @@ function __SETCA_collectRadarWarnings(){
       if(typeof isPlaneKillConfirmed==='function'&&isPlaneKillConfirmed(sensor)) return;
       let radius=__SETCA_airborneRadarRangeNm(sensor);
       const lockState=__SETCA_radarWarningLockState(sensor,plane);
-      if(!(radius>0)&&lockState!=='none') radius=__SETCA_aircraftWeaponRangeNm(sensor.weaponLock&&sensor.weaponLock.missileType||sensor.ctxMissileType||'AMRAAM',sensor);
+      if(!(radius>0)&&lockState!=='none') radius=__SETCA_aircraftWeaponRangeNm(sensor.weaponLock&&sensor.weaponLock.missileType||sensor.ctxMissileType||'AMRAAM',sensor,plane);
       if(!(radius>0)) return;
       const ceiling=Number(sensor.radarCeilingFt||sensor.sensorCeilingFt||Infinity);
       if(Number.isFinite(ceiling)&&Number(plane.alt)>ceiling) return;
@@ -20911,7 +21002,7 @@ function __SETCA_collectRadarWarnings(){
       if(typeof isPlaneKillConfirmed==='function'&&isPlaneKillConfirmed(sensor)) return;
       const lockState=__SETCA_radarWarningLockState(sensor,unit);
       if(lockState==='none') return;
-      const radius=__SETCA_aircraftWeaponRangeNm(sensor.weaponLock&&sensor.weaponLock.missileType||sensor.ctxMissileType||'AMRAAM',sensor);
+      const radius=__SETCA_aircraftWeaponRangeNm(sensor.weaponLock&&sensor.weaponLock.missileType||sensor.ctxMissileType||'AMRAAM',sensor,unit);
       const distance=Math.hypot(Number(unit.x)-Number(sensor.x),Number(unit.y)-Number(sensor.y));
       if(distance<=radius) pushDetection(unit,sensor,'airradar',distance,radius);
     });
@@ -21266,7 +21357,7 @@ function __reportMissileRecords(){
     const result=isHit?'IMPACTO':(isMiss?'NO IMPACTO':(isActive?'TRAYECTORIA ACTIVA':'SIN REGISTRO'));
     let reason='Sin registro';
     if(isHit) reason='Impacto confirmado';
-    else if(isMiss){ const r=String(mark.reason||'range').toLowerCase(); reason=r==='alt'?'Fuera de altura':(r==='range'?'Fuera de alcance':String(mark.reason||'No impacto')); }
+    else if(isMiss){ const r=String(mark.reason||'range').toLowerCase(); reason=({alt:'Fuera de altura',range:'Fuera de alcance',time:'Vida útil agotada',fuel:'Combustible agotado',cone:'Sin enganche · autodestrucción'})[r]||String(mark.reason||'No impacto'); }
     else if(isActive) reason='Trayectoria activa';
     const validationCount=__reportValidationCount(rec.validation);
     return {...rec,team:window.__SETCA_entityTeam(rec.active||rec.mark),type:String(a.name||a.type||mark.missileName||last.name||'N/D'),origin:String(a.launcherName||mark.launcherName||last.launcherName||a.launcher||mark.by||'N/D'),target:String(a.targetName||mark.targetName||last.targetName||a.tgt||mark.targetId||'N/D'),state:isActive?'EN VUELO':'FINALIZADO',result,reason,isGtc:String(a.launcherType||mark.launcherType||'').toLowerCase()==='gtc'||!!rec.validation,validationCount,initial:first,final:last};
@@ -26911,7 +27002,7 @@ document.addEventListener('keydown', (ev)=>{
     <div class="setca-gate-head">
       <div>
         <div class="setca-gate-kicker-row"><button type="button" id="setcaGodDot" class="setca-god-dot" aria-label="Abrir ADMINISTRATOR" title="ADMINISTRATOR">A</button><div class="setca-gate-kicker">Acceso inicial obligatorio</div></div>
-        <h2 id="gateHeading">SETCA 41.3</h2>
+        <h2 id="gateHeading">SETCA 41.6</h2>
         <p id="gateDescription" hidden></p>
       </div>
       <div class="setca-gate-badge-wrap"><div id="setcaGateRoomBadge" class="setca-gate-badge">SIN SALA</div></div>
@@ -40112,10 +40203,17 @@ import { getDatabase, ref, onValue, set } from "https://www.gstatic.com/firebase
       fieldMarkup('plane',id,'sensorAcquireSec','ACQ SENSOR','S',Number.isFinite(+p.sensorAcquireSec)?+p.sensorAcquireSec:20,.25,120,.25,disabled)
     ];
     if(awacs) fields.push(fieldMarkup('plane',id,'awacsRangeNm','AWACS MÁX.','NM',Number.isFinite(+p.awacsRangeNm)?+p.awacsRangeNm:(500/1.852),1,1000,1,disabled));
+    if(isExcs()){
+      for(const [kind,label] of [['plane','AIRE-AIRE'],['gtc','AIRE-TIERRA']]){
+        const range=window.__SETCA_aircraftWeaponRangeNm('AMRAAM',p,kind);
+        fields.push(`<div class="asset-cap-field"><span>${label}</span><output data-weapon-range="${kind}" data-asset-id="${esc(id)}" style="grid-column:2 / -1;text-align:right;font:800 9px/1.3 ui-monospace,Consolas,monospace;color:#172433">${range} NM · ${(range*1.852).toFixed(2).replace('.',',')} km</output></div>`);
+      }
+    }else fields.push(
+      fieldMarkup('plane',id,'missileRangeAmraamNm','AMRAAM','NM',Number.isFinite(+p.missileRangeAmraamNm)?+p.missileRangeAmraamNm:(90/1.852),1,600,1,disabled),
+      fieldMarkup('plane',id,'missileRangeR77Nm','R-77','NM',Number.isFinite(+p.missileRangeR77Nm)?+p.missileRangeR77Nm:(110/1.852),1,600,1,disabled)
+    );
     fields.push(
       fieldMarkup('plane',id,'weaponAcquireSec','LOCK ARMA','S',Number.isFinite(+p.weaponAcquireSec)?+p.weaponAcquireSec:2,.2,30,.2,disabled),
-      fieldMarkup('plane',id,'missileRangeAmraamNm','AMRAAM','NM',Number.isFinite(+p.missileRangeAmraamNm)?+p.missileRangeAmraamNm:(90/1.852),1,600,1,disabled),
-      fieldMarkup('plane',id,'missileRangeR77Nm','R-77','NM',Number.isFinite(+p.missileRangeR77Nm)?+p.missileRangeR77Nm:(110/1.852),1,600,1,disabled),
       fieldMarkup('plane',id,'payloadMax','PAYLOAD MÁX.','EA',payloadMax,1,6,1,disabled),
       fieldMarkup('plane',id,'payloadMissiles','PAYLOAD ACT.','EA',payloadLeft,0,6,1,disabled)
     );
@@ -40193,6 +40291,7 @@ import { getDatabase, ref, onValue, set } from "https://www.gstatic.com/firebase
     item[field]=value;
     if(kind==='plane'&&field==='payloadMax') item.payloadMissiles=Math.min(value,Math.max(0,Math.round(Number(item.payloadMissiles)||0)));
     if(kind==='plane'&&field==='payloadMissiles') item.payloadMissiles=Math.min(Math.max(0,value),Math.max(1,Math.round(Number(item.payloadMax)||6)));
+    if(kind==='plane'&&(field==='payloadMissiles'||field==='payloadMax')) item.payloadChangedAt=Math.max(Date.now(),(Number(item.payloadChangedAt)||0)+1);
     if(kind==='plane'&&window.__SETCA_markAircraftDirty)window.__SETCA_markAircraftDirty(item);
     try{ if(window.__SETCA_resetRadarAcquisition&&(field==='sensorAcquireSec'||field==='awacsRangeNm'||field==='covR'||field==='covH'))window.__SETCA_resetRadarAcquisition(); }catch(_){ }
     try{ if(typeof repaintGTC==='function'&&kind==='gtc')repaintGTC(); }catch(_){ }
