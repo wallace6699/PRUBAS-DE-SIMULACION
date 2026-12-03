@@ -2,11 +2,11 @@
 <!-- SETCA v43.1: fix acceso instructor sala normal -->
 <!-- ESTE SIMULADOR SE ENCUENTRA EN FASE DE PRUEBA - PUEDEN OCURRIR ERRORES DURANTE EL FUNCIONAMIENTO 2.5.2 040326 -->
 <!-- Versión visible: 40.1 → 40.2 → … → 40.9 → 41 → 41.1 → … -->
-<html lang="es" data-setca-version="42.7">
+<html lang="es" data-setca-version="43">
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1"/>
-<title>SETCA 42.7</title>
+<title>SETCA 43</title>
 <link rel="preconnect" href="https://cdn.jsdelivr.net" crossorigin>
 <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>
@@ -26113,12 +26113,13 @@ window.getDrawingCreatorName = getDrawingCreatorName;
 
 const __SETCA_DRAWING_CLIPBOARD = { drawing:null, pasteCount:0 };
 const __SETCA_AIRCRAFT_CLIPBOARD = { plane:null, role:'Neutral', pasteCount:0 };
+const __SETCA_GTC_CLIPBOARD = { asset:null, selectedId:'', pasteCount:0 };
 let __SETCA_ACTIVE_CLIPBOARD_KIND = '';
 let __SETCA_CLIPBOARD_FOCUS = '';
 
 function __SETCA_setClipboardFocus(kind){
   const value = String(kind || '').toLowerCase();
-  __SETCA_CLIPBOARD_FOCUS = value === 'aircraft' || value === 'drawing' ? value : '';
+  __SETCA_CLIPBOARD_FOCUS = ['aircraft','drawing','gtc'].includes(value) ? value : '';
   return __SETCA_CLIPBOARD_FOCUS;
 }
 window.__SETCA_setClipboardFocus = __SETCA_setClipboardFocus;
@@ -26351,6 +26352,52 @@ function __SETCA_pasteDrawing(){
   __setcaRefreshAfterDrawingPaste(copy);
   return copy;
 }
+function __SETCA_selectGtcForClipboard(unit){
+  if(!unit || !window.__SETCA_isOwnTeam(unit)) return false;
+  __SETCA_GTC_CLIPBOARD.selectedId=String(unit.id);
+  __SETCA_setClipboardFocus('gtc');return true;
+}
+function __setcaCanUseGtcClipboard(){
+  return !window.__SETCA_isObserverReadOnly?.() && !(window.st&&st.modoObservador) &&
+    typeof __gtcCanManageAssets==='function' && __gtcCanManageAssets();
+}
+function __SETCA_copySelectedGtc(){
+  if(!__setcaCanUseGtcClipboard()) return false;
+  const source=(st.gtc||[]).find(u=>String(u.id)===__SETCA_GTC_CLIPBOARD.selectedId);
+  if(!source || !window.__SETCA_isOwnTeam(source))return false;
+  __SETCA_GTC_CLIPBOARD.asset=__setcaCloneDrawingPlain(source);
+  __SETCA_GTC_CLIPBOARD.pasteCount=0;
+  __SETCA_ACTIVE_CLIPBOARD_KIND='gtc';__SETCA_setClipboardFocus('gtc');
+  return !!__SETCA_GTC_CLIPBOARD.asset;
+}
+function __SETCA_pasteGtc(){
+  if(!__setcaCanUseGtcClipboard() || !__SETCA_GTC_CLIPBOARD.asset || !window.st)return false;
+  const source=__SETCA_GTC_CLIPBOARD.asset;
+  if(!window.__SETCA_isOwnTeam(source))return false;
+  const copy=__setcaCloneDrawingPlain(source);if(!copy)return false;
+  st.gtc=Array.isArray(st.gtc)?st.gtc:[];
+  do{copy.id=window.__SETCA_newAircraftId('GTC-COPY');}while(st.gtc.some(u=>String(u.id)===String(copy.id)));
+  copy.name=gtcCommitUniqueName(copy,source.name);
+  const offset=__setcaDrawingPasteOffset(++__SETCA_GTC_CLIPBOARD.pasteCount);
+  copy.x=(Number(source.x)||0)+offset.dx;copy.y=(Number(source.y)||0)+offset.dy;
+  for(const key of Object.keys(copy))if(key.startsWith('_'))delete copy[key];
+  for(const key of ['samDual','targetId','routePlan','routeIdx','routeEnabled'])delete copy[key];
+  copy.trackPlaneId='';copy.kills=0;
+  for(const key of ['missileShotsFired','missileSalvoShots','missileLastLaunchAt','missileNextLaunchAt','missileReloadUntil','runtimeUpdatedAt'])copy[key]=0;
+  window.__SETCA_stampEntityTeam(copy,source.team);
+  st.gtc.push(copy);repaintGTC();__SETCA_selectGtcForClipboard(copy);
+  gtcSelId=copy.id;
+  if(typeof logEvent==='function')logEvent(`GTC DUPLICADO: ${source.name||source.id} → ${copy.name}`);
+  gtcPersist('flush');return copy;
+}
+window.__SETCA_copySelectedGtc=__SETCA_copySelectedGtc;
+window.__SETCA_pasteGtc=__SETCA_pasteGtc;
+window.__SETCA_selectGtcForClipboard=__SETCA_selectGtcForClipboard;
+document.addEventListener('mousedown',event=>{
+  const row=event.target?.closest?.('#gtcList .gtc-row[data-gtc-id]');if(!row)return;
+  const unit=(st.gtc||[]).find(u=>String(u.id)===String(row.dataset.gtcId));
+  if(unit)__SETCA_selectGtcForClipboard(unit);
+},true);
 window.__SETCA_copySelectedDrawing = __SETCA_copySelectedDrawing;
 window.__SETCA_pasteDrawing = __SETCA_pasteDrawing;
 window.__SETCA_copySelectedAircraft = __SETCA_copySelectedAircraft;
@@ -26364,6 +26411,7 @@ document.addEventListener('keydown', (ev)=>{
     let copied = false;
     if(__SETCA_CLIPBOARD_FOCUS === 'aircraft') copied = !!__SETCA_copySelectedAircraft();
     else if(__SETCA_CLIPBOARD_FOCUS === 'drawing') copied = !!__SETCA_copySelectedDrawing();
+    else if(__SETCA_CLIPBOARD_FOCUS === 'gtc') copied = !!__SETCA_copySelectedGtc();
     else copied = !!__SETCA_copySelectedDrawing() || !!__SETCA_copySelectedAircraft();
     if(copied){
       ev.preventDefault();
@@ -26372,7 +26420,8 @@ document.addEventListener('keydown', (ev)=>{
   }else if(key === 'v'){
     const pasted = __SETCA_ACTIVE_CLIPBOARD_KIND === 'aircraft'
       ? __SETCA_pasteAircraft()
-      : (__SETCA_ACTIVE_CLIPBOARD_KIND === 'drawing' ? __SETCA_pasteDrawing() : false);
+      : (__SETCA_ACTIVE_CLIPBOARD_KIND === 'drawing' ? __SETCA_pasteDrawing() :
+        (__SETCA_ACTIVE_CLIPBOARD_KIND === 'gtc' ? __SETCA_pasteGtc() : false));
     if(pasted){
       ev.preventDefault();
       if(ev.stopImmediatePropagation) ev.stopImmediatePropagation(); else ev.stopPropagation();
@@ -27126,7 +27175,7 @@ document.addEventListener('keydown', (ev)=>{
     <div class="setca-gate-head">
       <div>
         <div class="setca-gate-kicker-row"><button type="button" id="setcaGodDot" class="setca-god-dot" aria-label="Abrir ADMINISTRATOR" title="ADMINISTRATOR">A</button><div class="setca-gate-kicker">Acceso inicial obligatorio</div></div>
-        <h2 id="gateHeading">SETCA 42.7</h2>
+        <h2 id="gateHeading">SETCA 43</h2>
         <p id="gateDescription" hidden></p>
       </div>
       <div class="setca-gate-badge-wrap"><div id="setcaGateRoomBadge" class="setca-gate-badge">SIN SALA</div></div>
@@ -32340,13 +32389,6 @@ function gtcFmtHeight(hFt){
   }
   return (hFt >= 1000) ? `${(hFt/1000).toFixed(0)} kft` : `${Math.round(hFt)} ft`;
 }
-function gtcConeAngleDeg(rNm, hFt){
-  if(!isFinite(rNm) || !isFinite(hFt) || hFt <= 0) return 0;
-  const rM = rNm * NM2KM * 1000;
-  const hM = hFt * 0.3048;
-  return Math.atan2(rM, hM) * 180 / Math.PI;
-}
-
 function gtcRadToDisp(rNm){ return (window.st && st.metric) ? (rNm*NM2KM) : rNm; }
 function gtcRadFromDisp(v){ return (window.st && st.metric) ? (v/NM2KM) : v; }
 
@@ -32355,83 +32397,6 @@ function gtcAltFromDisp(v){ return (window.st && st.altUnit === 'm') ? (v/0.3048
 
 function gtcRadDispRange(){ return (window.st && st.metric) ? ({min:1, max:600, step:1}) : ({min:1, max:350, step:1}); }
 function gtcAltDispRange(){ return (window.st && st.altUnit === 'm') ? ({min:300, max:37000, step:100}) : ({min:1000, max:120000, step:500}); }
-
-function drawGtcMiniCone(u){
-  // Mini vista tipo "tubo" (cilindro): radio constante a lo largo de la altura
-  const c = document.getElementById('gtcConeMini');
-  if(!c || !c.getContext) return;
-  const cx = c.getContext('2d');
-  const W = c.width|0, H = c.height|0;
-  cx.clearRect(0,0,W,H);
-
-  // fondo
-  cx.fillStyle = 'rgba(0,0,0,0.20)';
-  cx.fillRect(0,0,W,H);
-
-  const rNm = (u && isFinite(u.covR)) ? u.covR : 0;
-  const hFt = (u && isFinite(u.covH)) ? u.covH : 0;
-  if(!(rNm>0) || !(hFt>0)){
-    cx.fillStyle = 'rgba(255,255,255,0.65)';
-    cx.font = '11px system-ui,Segoe UI,Roboto,Arial';
-    cx.textAlign = 'center';
-    cx.textBaseline = 'middle';
-    cx.fillText('Ajusta RADIO y ALTURA', W/2, H/2 - 6);
-    cx.fillText('para simular el tubo', W/2, H/2 + 10);
-    return;
-  }
-
-  // Escalado relativo para mostrar (no es mapa; solo visual)
-  const rM = rNm * NM2KM * 1000;
-  const hM = hFt * 0.3048;
-
-  const pad = 10;
-  const sx = (W - 2*pad) / Math.max(1, 2*rM);
-  const sy = (H - 2*pad) / Math.max(1, hM);
-  const s = Math.min(sx, sy);
-
-  const halfW = rM * s;
-  const tubeH = hM * s;
-
-  const baseY = H - pad;
-  const topY  = baseY - tubeH;
-  const midX  = W/2;
-
-  // Rectángulo (sección del tubo)
-  cx.fillStyle = 'rgba(255,0,0,0.14)';
-  cx.strokeStyle = 'rgba(255,0,0,0.72)';
-  cx.lineWidth = 1.6;
-
-  cx.beginPath();
-  cx.rect(midX - halfW, topY, 2*halfW, tubeH);
-  cx.fill();
-  cx.stroke();
-
-  // Línea base
-  cx.strokeStyle = 'rgba(255,255,255,0.16)';
-  cx.lineWidth = 1;
-  cx.beginPath();
-  cx.moveTo(midX - halfW, baseY);
-  cx.lineTo(midX + halfW, baseY);
-  cx.stroke();
-
-  // Etiquetas
-  const rLbl = (window.st && st.metric) ? `${(rNm*NM2KM).toFixed(0)}km` : `${rNm.toFixed(0)}NM`;
-  let hLbl = '';
-  if(window.st && st.altUnit === 'm'){
-    const hm = hM;
-    hLbl = (hm >= 1000) ? `${(hm/1000).toFixed(1)}km` : `${hm.toFixed(0)}m`;
-  }else{
-    hLbl = (hFt >= 1000) ? `${(hFt/1000).toFixed(0)}kft` : `${Math.round(hFt)}ft`;
-  }
-
-  cx.fillStyle = 'rgba(255,255,255,0.78)';
-  cx.font = '10px monospace';
-  cx.textAlign = 'left';
-  cx.textBaseline = 'top';
-  cx.fillText(`R: ${rLbl}`, 8, 6);
-  cx.fillText(`H: ${hLbl}`, 8, 20);
-}
-
 
 function findGtcAtClient(clientX, clientY, hit=20){
   if(typeof cvs==='undefined'||!cvs) return null;
@@ -32567,13 +32532,6 @@ function ensureGtcMenu(){
         min-width:36px;
         text-align:center;
       }
-      #setcaGtcCtx canvas{
-        width:100%;
-        border:1px solid rgba(255,255,255,.08);
-        border-radius:8px;
-        background:rgba(0,0,0,.22);
-        margin:6px 0 2px 0;
-      }
     `;
     document.head.appendChild(stl);
   }
@@ -32601,11 +32559,9 @@ function ensureGtcMenu(){
         <label class="quickConfigBlock" data-config-key="misH"><span>TECHO FUEGO</span><span class="quickConfigValue"><input id="gtcQuickMisH" type="number" aria-label="TECHO FUEGO"><span data-config-unit="misH"></span></span><input id="gtcQuickMisHRange" type="range" aria-label="TECHO FUEGO deslizante"></label>
       </div>
       <div id="gtcQuickAdvanced" hidden>
-      <canvas id="gtcConeMini" width="220" height="86"></canvas>
       <button type="button" class="btn" data-act="dragR">📏 Ajustar radio en el radar</button>
 
       <div class="row">
-        <button type="button" class="btn" data-act="center">🎯</button>
         <button type="button" class="btn warn" data-act="del">🗑️</button>
       </div>
       </div>
@@ -32658,12 +32614,6 @@ function ensureGtcMenu(){
         const ref=st.radarCenter||CENTER_AIRPORT,p=llToLocalNM(lat,lon,ref.lat,ref.lon);u.x=p.x;u.y=p.y;__SETCA_commitGtcPosition(u);return;
       }
 
-      if(act === 'center'){
-        if(Number.isFinite(u.x) && Number.isFinite(u.y)) centerWorld(u.x, u.y);
-        hideGtcMenu();
-        return;
-      }
-
       if(act === 'del'){
         const nm = String(u.name || 'LANZA').trim() || 'LANZA';
         if(!window.confirm(`¿Eliminar ${nm}?`)) return;
@@ -32700,7 +32650,6 @@ function updateGtcMenuValues(u){
       input.disabled=!editable||(spec.fire&&!__gtcCanLaunch(u));
     }
   }
-  try{drawGtcMiniCone(u);}catch(_){}
 }
 
 function hideGtcMenu(){
@@ -32714,6 +32663,7 @@ function showGtcMenu(clientX, clientY, u){
   if(!u || !__gtcCanUseAssets() || !window.__SETCA_isOwnTeam(u) || window.__SETCA_isObserverReadOnly?.()) return;
   const m = ensureGtcMenu();
   gtcCtxTargetId = u.id;
+  __SETCA_selectGtcForClipboard(u);
 
   // Conservar el cero cuando el usuario ha desactivado una cobertura.
   if(!Number.isFinite(Number(u.covR)) || Number(u.covR)<0){
@@ -32745,6 +32695,9 @@ function showGtcMenu(clientX, clientY, u){
   addEventListener('blur',e=>{if(e.target===window){rDown=false;cancel();}},true);
   addEventListener('mousedown',e=>{
     if(e.target!==cvs)return;if(e.button===2)rightStart={x:e.clientX,y:e.clientY};
+    if((e.button===0||e.button===2)&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&!gtcKeyL){
+      const selected=findGtcAtClient(e.clientX,e.clientY);if(allowed(selected))__SETCA_selectGtcForClipboard(selected);
+    }
     if(e.button!==0||!rDown)return;const u=findGtcAtClient(e.clientX,e.clientY);if(!allowed(u))return;
     drag={id:u.id,x:Number(u.x)||0,y:Number(u.y)||0,cx:e.clientX,cy:e.clientY};window.__SETCA_groundDragId=u.id;
     gtcDrag=null;gtcRadiusDrag=null;gtcSelId=null;hideGtcMenu();__SETCA_consumeGtcEvent(e);
@@ -32858,6 +32811,7 @@ function gtcHitHandle(u, clientX, clientY){
 
 function gtcSelect(u){
   if(!u) return;
+  __SETCA_selectGtcForClipboard(u);
   gtcSelId = u.id;
   gtcEnsureCov(u);
   const t = gtcFmtRH(u);
